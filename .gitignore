@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Data (downloaded or extracted, see README)
+data/
+
+# Heavy or transient run outputs: checkpoints, logs, markers
+*.pt
+*.pth
+*.safetensors
+logs/
+results/**/*.done
+results/**/*.bak*
+results/**/*.log
+
+# Generated tables and figures
+out/*
+!out/.gitkeep
+
+# OpenFHE Python bindings (built locally, see README)
+extern/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
