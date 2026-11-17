@@ -290,6 +290,8 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant=""):
         if t % a.eval_every == 0 or t == a.rounds2:
             with torch.no_grad():   # certification: full-participation secure sum of the guard loss AT the checkpoint
                 U_cert, L_cert = (float(v) for v in sums(th, list(range(n)), [1.0] * n))
+                if getattr(a, "save_ckpts", False) and log:
+                    (Path(log).parent / "ckpts").mkdir(exist_ok=True); torch.save(th.detach().cpu(), Path(log).parent / "ckpts" / f"{variant}_{t}.pt")
                 recs.append({"method": variant, "round": t, "n_restore": n_restore, "U_fd": float(U), "L": float(L),
                              "L_cert": L_cert, "U_cert": U_cert, "L_star": L_star,
                              "sel": metrics(net, th, union["sel"]), "test": metrics(net, th, union["te"])})
@@ -322,6 +324,7 @@ def main():
                                          "fairfed:0.1,fairfed:0.5,fairfed:1,fairfedrw:0.5,fairfedrw:1,fade:0.01,fade:0.1,fadeorc:0.01,fadeorc:0.1,"
                                          "locreg:1,locreg:10,locreg:100")
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--save-ckpts", action="store_true", help="Fed-BCD: save the parameters of every logged checkpoint (hybrid baseline)")
     a = ap.parse_args()
     REG["wd"] = a.wd
     tag = a.tag or f"{a.task}_s{a.seed}"
