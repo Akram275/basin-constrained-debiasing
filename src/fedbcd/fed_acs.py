@@ -242,8 +242,10 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
     return th
 
 
-def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant=""):
-    """Algorithm 2. Every aggregate is a (Horvitz-Thompson weighted) sum of client terms."""
+def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=None):
+    """Algorithm 2. Every aggregate is a (Horvitz-Thompson weighted) sum of client terms.
+    pen = lambda: ablation without the basin (W2 of the review), d = grad(L_gd + lambda U^2) from the same global sums at every round,
+    no switching, no slack (eps is ignored except for the record)."""
     n = len(clients)
     rng = np.random.default_rng(a.seed + 5)
     # one-time secure sums: fairness-split cell counts and guard sizes
@@ -279,7 +281,9 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant=""):
             idx = rng.choice(n, m, replace=True, p=pi)
             w = [1.0 / (m * pi[i]) for i in idx]
         U, L = sums(th, idx, w)
-        if float(L) > c_abs:
+        if pen is not None:
+            d = torch.autograd.grad(L + pen * U * U, th)[0]
+        elif float(L) > c_abs:
             d = torch.autograd.grad(L, th)[0]; n_restore += 1
         else:
             d = 2 * U_prev * torch.autograd.grad(U, th)[0]
@@ -368,6 +372,10 @@ def main():
         if base == "fedbcd":
             m = int(parts[2]) if len(parts) > 2 else None
             fedbcd(net, th_star, clients, union, par, a, m=m, log=log, variant=meth)
+            rec = None
+        elif base == "fedpen":   # global-penalty fine-tuning from theta* (same sums as Fed-BCD, no basin)
+            m = int(parts[2]) if len(parts) > 2 else None
+            fedbcd(net, th_star, clients, union, 0.0, a, m=m, log=log, variant=meth, pen=par)
             rec = None
         elif base == "fedhardt":
             from .acs_baselines import expected_metrics
