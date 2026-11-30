@@ -242,10 +242,14 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
     return th
 
 
-def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=None):
+def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=None, mode="switch", rho=1.0):
     """Algorithm 2. Every aggregate is a (Horvitz-Thompson weighted) sum of client terms.
     pen = lambda: ablation without the basin (W2 of the review), d = grad(L_gd + lambda U^2) from the same global sums at every round,
-    no switching, no slack (eps is ignored except for the record)."""
+    no switching, no slack (eps is ignored except for the record).
+    mode (review W2 follow-up): "switch" = Algorithm 2; "split" = same switching rule with separate server-Adam states for fairness and
+    restore steps; "dual" = joint step d = grad U^2 + lam grad L with dual ascent lam <- max(0, lam + rho (L - (1+eps)L*) / L*);
+    "dualacc" = same joint step, constraint on guard ACCURACY (secure count of correct guard predictions): A >= A* - eps,
+    lam <- max(0, lam + rho (A* - eps - A))."""
     n = len(clients)
     rng = np.random.default_rng(a.seed + 5)
     # one-time secure sums: fairness-split cell counts and guard sizes
@@ -256,7 +260,7 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
 
     def sums(th, idx, w):
         """Weighted secure sum over clients idx (weights w[i]) of (S_11, S_01, guard-loss sum), differentiable."""
-        S11 = S01 = LG = 0.0
+        S11 = S01 = LG = AC = 0.0
         for i, w in zip(idx, w):
             Xf_, yf_, sf_ = clients[i]["fd"]
             p = torch.sigmoid(net.logits(th, Xf_))
@@ -264,15 +268,18 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
             S01 = S01 + w * p[(sf_ == 0) & (yf_ == 1)].sum()
             Xt, yt, _ = clients[i]["tr"]
             if len(yt):
-                LG = LG + w * F.binary_cross_entropy_with_logits(net.logits(th, Xt), yt.float(), reduction="sum")
-        return S11 / N11 - S01 / N01, LG / NG + 0.5 * REG["wd"] * (th @ th)
+                zt = net.logits(th, Xt)
+                LG = LG + w * F.binary_cross_entropy_with_logits(zt, yt.float(), reduction="sum")
+                AC = AC + w * float(((zt.detach() > 0).float() == yt.float()).sum())
+        return S11 / N11 - S01 / N01, LG / NG + 0.5 * REG["wd"] * (th @ th), AC / NG
 
     with torch.no_grad():
-        U_star, L_star = (float(v) for v in sums(th0, list(range(n)), [1.0] * n))
+        U_star, L_star, A_star = (float(v) for v in sums(th0, list(range(n)), [1.0] * n))
     c_abs = (1 + eps) * L_star
     th = th0.clone().requires_grad_(True)
     opt = torch.optim.Adam([th], lr=a.lr2, betas=(getattr(a, "beta1", 0.9), 0.999))
-    U_prev = U_star; n_restore = 0
+    opt_r = torch.optim.Adam([th], lr=a.lr2, betas=(getattr(a, "beta1", 0.9), 0.999)) if mode == "split" else opt
+    U_prev = U_star; n_restore = 0; lam = 0.0
     recs = []
     for t in range(1, a.rounds2 + 1):
         if m is None:
@@ -280,24 +287,30 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
         else:   # probability-proportional-to-size sampling with replacement, Hansen-Hurwitz weights 1/(m pi_i)
             idx = rng.choice(n, m, replace=True, p=pi)
             w = [1.0 / (m * pi[i]) for i in idx]
-        U, L = sums(th, idx, w)
-        if pen is not None:
+        U, L, A = sums(th, idx, w); use = opt
+        if mode in ("dual", "dualacc"):
+            gU = torch.autograd.grad(U * U, th, retain_graph=True)[0]; gL = torch.autograd.grad(L, th)[0]
+            d = gU + lam * gL
+            viol = (float(L) - c_abs) / L_star if mode == "dual" else (A_star - eps) - float(A)
+            lam = max(0.0, lam + rho * viol); n_restore += int(viol > 0)
+        elif pen is not None:
             d = torch.autograd.grad(L + pen * U * U, th)[0]
         elif float(L) > c_abs:
-            d = torch.autograd.grad(L, th)[0]; n_restore += 1
+            d = torch.autograd.grad(L, th)[0]; n_restore += 1; use = opt_r
         else:
             d = 2 * U_prev * torch.autograd.grad(U, th)[0]
         U_prev = float(U)
         if getattr(a, "lr2_sched", "const") == "cos":   # cosine-decayed server step (overshoot ablation)
-            for g_ in opt.param_groups: g_["lr"] = a.lr2 * 0.5 * (1 + math.cos(math.pi * (t - 1) / a.rounds2))
-        th.grad = d; opt.step(); opt.zero_grad()
+            for o_ in {opt, opt_r}:
+                for g_ in o_.param_groups: g_["lr"] = a.lr2 * 0.5 * (1 + math.cos(math.pi * (t - 1) / a.rounds2))
+        th.grad = d; use.step(); th.grad = None
         if t % a.eval_every == 0 or t == a.rounds2:
             with torch.no_grad():   # certification: full-participation secure sum of the guard loss AT the checkpoint
-                U_cert, L_cert = (float(v) for v in sums(th, list(range(n)), [1.0] * n))
+                U_cert, L_cert, A_cert = (float(v) for v in sums(th, list(range(n)), [1.0] * n))
                 if getattr(a, "save_ckpts", False) and log:
                     (Path(log).parent / "ckpts").mkdir(exist_ok=True); torch.save(th.detach().cpu(), Path(log).parent / "ckpts" / f"{variant}_{t}.pt")
                 recs.append({"method": variant, "round": t, "n_restore": n_restore, "U_fd": float(U), "L": float(L),
-                             "L_cert": L_cert, "U_cert": U_cert, "L_star": L_star,
+                             "L_cert": L_cert, "U_cert": U_cert, "L_star": L_star, "A_cert": A_cert, "A_star": A_star, "lam": lam,
                              "sel": metrics(net, th, union["sel"]), "test": metrics(net, th, union["te"])})
     if log:
         with open(log, "a") as fh:
@@ -376,6 +389,10 @@ def main():
         elif base == "fedpen":   # global-penalty fine-tuning from theta* (same sums as Fed-BCD, no basin)
             m = int(parts[2]) if len(parts) > 2 else None
             fedbcd(net, th_star, clients, union, 0.0, a, m=m, log=log, variant=meth, pen=par)
+            rec = None
+        elif base in ("fedsplit", "feddual", "feddualacc"):   # W2 follow-up optimizers (full participation; parts[2] = rho)
+            mode = {"fedsplit": "split", "feddual": "dual", "feddualacc": "dualacc"}[base]
+            fedbcd(net, th_star, clients, union, par, a, log=log, variant=meth, mode=mode, rho=float(parts[2]) if len(parts) > 2 else 1.0)
             rec = None
         elif base == "fedhardt":
             from .acs_baselines import expected_metrics
