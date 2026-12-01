@@ -19,12 +19,12 @@ ROOT = Path(__file__).resolve().parents[2]
 RES = ROOT / "results" / "fed_acs"
 DATA = [("income", "ACSIncome"), ("pubcov", "ACSPubCov"), ("adult_a0.5", "Adult"), ("celeba_attr", "CelebA"),
         ("bios_surgeon", "Bios"), ("lora_bios", "Bios-LoRA")]
-FAM = [("fedbcd", "Fed-BCD (ours)"), ("fedbcd10", "Fed-BCD, 10 cl./round"), ("fedfb", "FedFB"), ("locreg", "Local penalty"),
+FAM = [("fedpen", "Fed-BCD, penalty (ours)"), ("fedbcd", "Fed-BCD, switching (ours)"), ("fedbcd10", "\\quad switching, 10 cl./round"), ("fedfb", "FedFB"), ("locreg", "Local penalty"),
        ("fairfed", "FairFed"), ("fairfedrw", "FairFed + reweighing"), ("fade", "FADE (self-reports)"),
        ("fadeorc", "FADE (oracle reports)$^\\dagger$"), ("fedhardt", "Fed.\\ post-processing$^\\ddagger$")]
-COL = {"fedbcd": "#2a78d6", "locreg": "#eb6834", "fairfed": "#1baf7a", "fairfedrw": "#eda100", "fade": "#e87ba4",
+COL = {"fedpen": "#0b2e6b", "fedbcd": "#2a78d6", "locreg": "#eb6834", "fairfed": "#1baf7a", "fairfedrw": "#eda100", "fade": "#e87ba4",
        "fadeorc": "#6250d6", "fedhardt": "#008300", "fedavg": "#555555"}
-MRK = {"fedbcd": "o", "locreg": "s", "fairfed": "^", "fairfedrw": "v", "fade": "D", "fadeorc": "h", "fedhardt": "X"}
+MRK = {"fedpen": "P", "fedbcd": "o", "locreg": "s", "fairfed": "^", "fairfedrw": "v", "fade": "D", "fadeorc": "h", "fedhardt": "X"}
 
 
 def family(meth):
@@ -62,7 +62,9 @@ def seeds(prefix):
 def select(recs, fam, delta):
     """Selection rule: smallest selection |EOD| within delta of FedAvg's selection accuracy (Fed-BCD: certified checkpoints only)."""
     base = recs["fedavg"][0]
-    feas = lambda m, r: not m.startswith("fedbcd") or "L" not in r or r.get("L_cert", r["L"]) <= (1 + float(m.split(":")[1])) * r["L_star"]
+    def feas(m, r):   # Fed-BCD: certified checkpoints only (switching: its own eps, penalty rule: PEN_EPS, the largest eps of the grid)
+        if m.startswith("fedpen:"): return r.get("round", -1) > 0 and r.get("L_cert", r["L"]) <= (1 + PEN_EPS) * r["L_star"]
+        return not m.startswith("fedbcd") or "L" not in r or r.get("L_cert", r["L"]) <= (1 + float(m.split(":")[1])) * r["L_star"]
     cand = [base] + [r for m, rs in recs.items() if family(m) == fam for r in rs if feas(m, r)]   # Fed-BCD: in-basin checkpoints only
     ok = [r for r in cand if r["sel"]["acc"] >= base["sel"]["acc"] - delta]
     return min(ok, key=lambda r: abs(r["sel"]["EOD"]))
@@ -75,12 +77,19 @@ def with_w3(recs, prefix, s):
         for l in open(f):
             r = json.loads(l)
             if r["method"].startswith("fedfb:"): recs[r["method"]].append(r)
+    for suf in ("_pen", "_w3"):   # penalty rule of Fed-BCD (tabular: <tag>_pen, Bios-LoRA: <tag>_w3)
+        f = RES / f"{prefix}_s{s}{suf}" / "log.jsonl"
+        if f.exists():
+            for l in open(f):
+                r = json.loads(l)
+                if r["method"].startswith("fedpen:"): recs[r["method"]].append(r)
     return recs
 
 
-PROPS = {"fedfb": ("no", "no", "4--6"), "fedbcd": ("no", "no", "1"), "fedbcd10": ("no", "no", "1"), "locreg": ("no", "no", "3"), "fairfed": ("no", "yes", "3"),
+PEN_EPS = 0.3
+PROPS = {"fedpen": ("no", "no", "1"), "fedfb": ("no", "no", "4--6"), "fedbcd": ("no", "no", "1"), "fedbcd10": ("no", "no", "1"), "locreg": ("no", "no", "3"), "fairfed": ("no", "yes", "3"),
          "fairfedrw": ("no", "yes", "2"), "fade": ("no", "yes", "2"), "fadeorc": ("no", "oracle", "2"), "fedhardt": ("yes", "no", "1")}
-DEPLOY = ("fedbcd", "fedbcd10", "fedfb", "locreg", "fairfed", "fairfedrw", "fade")
+DEPLOY = ("fedbcd", "fedpen", "fedbcd10", "fedfb", "locreg", "fairfed", "fairfedrw", "fade")
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "celeba_attr": "17--24/100", "bios_surgeon": "33--38/50", "lora_bios": "4--7/10"}
 
 
@@ -118,7 +127,7 @@ def table(delta, out):
     Path(out).write_text("\n".join(L) + "\n")
     # paired per-seed comparison: Fed-BCD vs the best other deployable family (by mean gap)
     for p, _ in avail:
-        others = [h for h in DEPLOY if h not in ("fedbcd", "fedbcd10") and (p, h) in rows]
+        others = [h for h in DEPLOY if h not in ("fedbcd", "fedpen", "fedbcd10") and (p, h) in rows]
         best = min(others, key=lambda h: rows[(p, h)][1])
         w = int((per_seed[(p, "fedbcd")][:, 1] < per_seed[(p, best)][:, 1]).sum())
         print(f"PAIRED {p}: Fed-BCD gap < {best} gap in {w}/{len(per_seed[(p, best)])} seeds; "
@@ -137,33 +146,36 @@ def figure(out):
     fig, axs = plt.subplots(1, len(avail), figsize=(7.0, 1.55))
     axs = np.atleast_1d(axs)
     for ax, (p, name) in zip(axs, avail):
-        S = [load_seed(p, s) for s in seeds(p)]
+        S = [with_w3(load_seed(p, s), p, s) for s in seeds(p)]
         fa = np.mean([[abs(r["fedavg"][0]["test"]["EOD"]), r["fedavg"][0]["test"]["acc"]] for r in S], 0)
         ax.scatter(*fa, s=55, c="#222222", marker="*", linewidths=0, zorder=7, label="FedAvg")
-        for f in ("fedhardt", "fadeorc", "fade", "fairfed", "fairfedrw", "locreg", "fedbcd"):
+        for f in ("fedhardt", "fadeorc", "fade", "fairfed", "fairfedrw", "locreg", "fedbcd", "fedpen"):
             meths = [m for m in S[0] if family(m) == f]
             pts = []
             for m in meths:
                 if f == "fedbcd":   # per eps: checkpoint with the smallest selection |EOD|
                     e_ = float(m.split(":")[1])
                     v = [min([x for x in r[m] if x.get("L_cert", x["L"]) <= (1 + e_) * x["L_star"]] or r[m][:1], key=lambda x: abs(x["sel"]["EOD"])) for r in S]
+                elif f == "fedpen":   # per lambda: certified checkpoint (PEN_EPS) with the smallest selection |EOD|
+                    v = [min([x for x in r[m] if x.get("round", -1) > 0 and x.get("L_cert", x["L"]) <= (1 + PEN_EPS) * x["L_star"]] or r[m][:1],
+                             key=lambda x: abs(x["sel"]["EOD"])) for r in S]
                 else:
                     v = [r[m][-1] for r in S]
                 pts.append((np.mean([abs(x["test"]["EOD"]) for x in v]), np.mean([x["test"]["acc"] for x in v]), float(m.split(":")[1])))
             if not pts: continue
             pts = np.array(sorted(pts, key=lambda t: t[2]))
             hollow = f in ("fedhardt", "fadeorc")
-            ax.plot(pts[:, 0], pts[:, 1], ls="-" if f in ("fedbcd", "locreg") else "none", lw=2 if f == "fedbcd" else 1,
-                    color=COL[f], marker=MRK[f], ms=4.5 if f == "fedbcd" else 3.8,
+            ax.plot(pts[:, 0], pts[:, 1], ls="-" if f in ("fedbcd", "fedpen", "locreg") else "none", lw=2 if f in ("fedbcd", "fedpen") else 1,
+                    color=COL[f], marker=MRK[f], ms=4.5 if f in ("fedbcd", "fedpen") else 3.8,
                     mfc="white" if hollow else COL[f], mec=COL[f], mew=.9 if hollow else .6,
-                    zorder=6 if f == "fedbcd" else 4, label=dict(FAM)[f].replace("$^\\dagger$", "").replace("$^\\ddagger$", "").replace("\\ ", " "))
+                    zorder=6 if f in ("fedbcd", "fedpen") else 4, label=dict(FAM)[f].replace("$^\\dagger$", "").replace("$^\\ddagger$", "").replace("\\ ", " "))
         ax.set_title(name, fontsize=7.5, pad=3)
         ax.set_xlabel("test |EOD|", labelpad=1)
         ax.grid(True, lw=.4, color="#e4e4e4"); ax.set_axisbelow(True)
         ax.tick_params(length=2, pad=1.5)
     axs[0].set_ylabel("test accuracy", labelpad=1)
     h, l = axs[0].get_legend_handles_labels()
-    fig.legend(h, l, loc="lower center", ncol=8, frameon=False, fontsize=6.3, handlelength=1.6, columnspacing=1.0,
+    fig.legend(h, l, loc="lower center", ncol=9, frameon=False, fontsize=6.3, handlelength=1.6, columnspacing=1.0,
                bbox_to_anchor=(.5, -.04))
     fig.tight_layout(rect=(0, .1, 1, 1), w_pad=.6)
     fig.savefig(out, bbox_inches="tight"); fig.savefig(str(out).replace(".pdf", ".png"), dpi=200, bbox_inches="tight")

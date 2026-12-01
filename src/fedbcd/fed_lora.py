@@ -120,7 +120,7 @@ def local_train(model, data, c, a, rng, sw=None, lam=0.0):
             opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
 
 
-def fl_train(model, data, clients, union_fd, a, mode="fedavg", par=0.0, tag=""):
+def fl_train(model, data, clients, union_fd, a, mode="fedavg", par=0.0, tag="", cb=None):
     """Federated LoRA training with a given aggregation mode (FedAvg, FairFed, FADE, ...)."""
     torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
     gen = torch.Generator().manual_seed(10_000 + a.seed)
@@ -169,6 +169,7 @@ def fl_train(model, data, clients, union_fd, a, mode="fedavg", par=0.0, tag=""):
         if mode in ("fade", "fadeorc"):
             w = fade_weights([np.nan if v is None else v for v in reports], w0, par)
         gstate = factor_avg(states, w)
+        if cb is not None: model.load_adapter_state(gstate); cb(r + 1)
         print(f"[{tag}] {mode}:{par:g} round {r} ({time.time()-t0:.0f}s)" + (f" lam {lam_fb:.4f} mu {mu:+.4f}" if mode == "fedfb" else ""), flush=True)
     model.load_adapter_state(gstate)
     return gstate
@@ -190,6 +191,11 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
         p1, p0 = g[((Y[g] == 1) & (S[g] == 1)).numpy()], g[((Y[g] == 1) & (S[g] == 0)).numpy()]
         dcells.append((p1, p0) if len(p1) and len(p0) else None)
     NDEF = max(1, sum(x is not None for x in dcells))
+    fcells = []   # review 2 (penloc): positives of each group in the client's FAIRNESS split, for the averaged local soft gap
+    for c in clients:
+        f = c["fd"]; p1, p0 = f[((Y[f] == 1) & (S[f] == 1)).numpy()], f[((Y[f] == 1) & (S[f] == 0)).numpy()]
+        fcells.append((p1, p0) if len(p1) and len(p0) else None)
+    NF = max(1, sum(x is not None for x in fcells))
 
     def accum(kind, need_grad=True):
         """Sum over clients of the client terms (U_i or guard-loss share); grads accumulated in p.grad."""
@@ -200,6 +206,10 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
                 yi, si = Y[c["fd"]], S[c["fd"]]
                 keep = c["fd"][(yi == 1).numpy()]; coef = torch.where(S[keep] == 1, 1.0 / N11, -1.0 / N01)
                 idx = keep
+            elif kind == "Uloc":
+                if fcells[k] is None: continue
+                p1, p0 = fcells[k]; idx = np.concatenate([p1, p0])
+                coef = torch.cat([torch.full((len(p1),), 1.0 / (NF * len(p1))), torch.full((len(p0),), -1.0 / (NF * len(p0)))])
             elif kind == "D":
                 if dcells[k] is None: continue
                 p1, p0 = dcells[k]; idx = np.concatenate([p1, p0])
@@ -210,7 +220,7 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
                 bi = idx[b]; x = ids[bi].to(DEV); m = am[bi].to(DEV).long(); L = int(m.sum(1).max())
                 with torch.set_grad_enabled(need_grad), torch.autocast("cuda", dtype=torch.bfloat16):
                     logits = model(x[:, :L], m[:, :L]).float()
-                if kind == "U":
+                if kind in ("U", "Uloc"):
                     v = (torch.softmax(logits, -1)[:, 1] * coef[b].to(DEV)).sum()
                 elif kind == "D":
                     v = (F.cross_entropy(logits, Y[bi].to(DEV), reduction="none") * coef[b].to(DEV)).sum()
@@ -231,6 +241,8 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
             D, gD = accum("D"); g_ = 0.001
             d = [gl + (la - lb) * gd for gl, gd in zip(gL, gD)]
             la, lb = max((1 - g_ * beta) * la + beta * D - beta * eps, 0.0), max((1 - g_ * beta) * lb - beta * D - beta * eps, 0.0)
+        elif pen is not None and mode == "penloc":
+            Ul, gUl = accum("Uloc"); d = [gl + 2 * pen * Ul * gu for gl, gu in zip(gL, gUl)]
         elif pen is not None:
             d = [gl + 2 * pen * U * gu for gl, gu in zip(gL, gU)]
         elif L > (1 + eps) * L_star:
@@ -270,6 +282,7 @@ def main():
     ap.add_argument("--methods", default="fedbcd:0.03,fedbcd:0.1,fedbcd:0.3,fedhardt:0.005,fedhardt:0.01,fedhardt:0.02,fedhardt:0.05,"
                                          "fairfed:0.1,fairfed:1,fairfedrw:1,fade:0.1,fadeorc:0.1,locreg:1,locreg:10,locreg:100")
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
     a = ap.parse_args()
     a.tag = a.tag or f"lora_bios_s{a.seed}"
     out = ROOT / "results" / "fed_acs" / a.tag; out.mkdir(parents=True, exist_ok=True)
@@ -303,11 +316,11 @@ def main():
         if meth in done: continue
         base, par = meth.split(":")[0], float(meth.split(":")[1])
         t1 = time.time()
-        if base in ("fedbcd", "fedpen", "fedfair", "fedfairsgd"):
+        if base in ("fedbcd", "fedpen", "fedpenloc", "fedfair", "fedfairsgd"):
             parts = meth.split(":")
-            kw = {"fedbcd": {}, "fedpen": {"pen": par}, "fedfair": {"mode": "fedfair", "beta": float(parts[2]) if len(parts) > 2 else 0.05},
+            kw = {"fedbcd": {}, "fedpen": {"pen": par}, "fedpenloc": {"pen": par, "mode": "penloc"}, "fedfair": {"mode": "fedfair", "beta": float(parts[2]) if len(parts) > 2 else 0.05},
                   "fedfairsgd": {"mode": "fedfairsgd"}}[base]
-            fedbcd(model, tr, clients, gstate, 0.0 if base == "fedpen" else par, a, union_sel, test, log, meth, **kw)
+            fedbcd(model, tr, clients, gstate, 0.0 if base in ("fedpen", "fedpenloc") else par, a, union_sel, test, log, meth, **kw)
             print(f"[{a.tag}] {meth} done ({(time.time()-t1)/60:.1f} min)", flush=True)
         elif base == "fedhardt":
             from .acs_baselines import hardt
@@ -317,7 +330,12 @@ def main():
             with open(log, "a") as fh:
                 fh.write(json.dumps({"method": meth, "round": -1, "sel": msel, "test": mte}) + "\n")
         else:
-            fl_train(model, tr, clients, union_fd, a, base, par, a.tag)
+            def cb(r_, meth=meth):
+                if a.ckpt_every and r_ % a.ckpt_every == 0:
+                    msel, _ = ev(model, tr, union_sel); mte, _ = ev(model, test)
+                    with open(log, "a") as fh:
+                        fh.write(json.dumps({"method": meth, "round": r_, "sel": slim(msel), "test": slim(mte)}) + "\n")
+            fl_train(model, tr, clients, union_fd, a, base, par, a.tag, cb=cb)
             write(meth)
             model.load_adapter_state(gstate)
     print(f"[{a.tag}] done ({(time.time()-t0)/60:.1f} min)", flush=True)

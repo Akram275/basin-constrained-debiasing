@@ -209,8 +209,9 @@ def fade_weights(f, w0, lam):
     return w / w.sum()
 
 
-def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
-    """FedAvg-style training from scratch with an aggregation-weight rule (fedavg / fairfed / fade / fadeorc / locreg)."""
+def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag="", cb=None):
+    """FedAvg-style training from scratch with an aggregation-weight rule (fedavg / fairfed / fade / fadeorc / locreg).
+    cb(round, theta) is called after every round (review 2, W4: checkpoint selection for the baselines)."""
     gen = torch.Generator(device=DEV).manual_seed(a.seed)
     th = net.init(a.seed)
     nk = np.array([len(c["tr"][1]) for c in clients], dtype=np.float64); w0 = nk / nk.sum()
@@ -260,6 +261,7 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
             f = [local_eod(net, t_, D_) for t_, D_ in zip(thetas, src)]
             w = fade_weights(f, w0, par)
         th = sum(float(wi) * t_ for wi, t_ in zip(w, thetas))
+        if cb is not None: cb(r + 1, th)
     if mode == "fedfb":
         print(f"  fedfb alpha {par}: final lambda {lam_fb:.4f} (init {n11 / n_:.4f}, max {n1 / n_:.4f})", flush=True)
     return th
@@ -317,6 +319,14 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
             if f1.any() and f0.any():
                 l_ = F.binary_cross_entropy_with_logits(net.logits(th, X_), y_.float(), reduction="none"); Ds.append(l_[f1].mean() - l_[f0].mean())
         return sum(Ds) / len(Ds)
+
+    def uloc(th):   # review 2: FedFair-style estimator of the SAME soft gap, mean of the clients' local gaps (clients missing a cell left out)
+        Us = []
+        for c in clients:
+            X_, y_, s_ = c["fd"]; f1, f0 = (y_ == 1) & (s_ == 1), (y_ == 1) & (s_ == 0)
+            if f1.any() and f0.any():
+                p_ = torch.sigmoid(net.logits(th, X_)); Us.append(p_[f1].mean() - p_[f0].mean())
+        return sum(Us) / len(Us)
     recs = []
     for t in range(1, a.rounds2 + 1):
         if m is None:
@@ -335,6 +345,8 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
             d = gU + lam * gL
             viol = (float(L) - c_abs) / L_star if mode == "dual" else (A_star - eps) - float(A)
             lam = max(0.0, lam + rho * viol); n_restore += int(viol > 0)
+        elif pen is not None and mode == "penloc":   # penalty rule on the averaged-local-gap estimator instead of the pooled gap
+            Ul = uloc(th); d = torch.autograd.grad(L + pen * Ul * Ul, th)[0]
         elif pen is not None:
             d = torch.autograd.grad(L + pen * U * U, th)[0]
         elif float(L) > c_abs:
@@ -383,6 +395,7 @@ def main():
                                          "fairfed:0.1,fairfed:0.5,fairfed:1,fairfedrw:0.5,fairfedrw:1,fade:0.01,fade:0.1,fadeorc:0.01,fadeorc:0.1,"
                                          "locreg:1,locreg:10,locreg:100")
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
     ap.add_argument("--save-ckpts", action="store_true", help="Fed-BCD: save the parameters of every logged checkpoint (hybrid baseline)")
     a = ap.parse_args()
     REG["wd"] = a.wd
@@ -432,6 +445,9 @@ def main():
             m = int(parts[2]) if len(parts) > 2 else None
             fedbcd(net, th_star, clients, union, 0.0, a, m=m, log=log, variant=meth, pen=par)
             rec = None
+        elif base == "fedpenloc":   # review 2: penalty rule with the averaged local gap (FedFair's estimator) instead of the pooled gap
+            fedbcd(net, th_star, clients, union, 0.0, a, log=log, variant=meth, pen=par, mode="penloc")
+            rec = None
         elif base in ("fedfair", "fedfairsgd"):   # W3: FedFair warm-started from theta*; parts[2] = dual step beta
             fedbcd(net, th_star, clients, union, par, a, log=log, variant=meth, mode=base, beta=float(parts[2]) if len(parts) > 2 else 0.05)
             rec = None
@@ -447,7 +463,12 @@ def main():
                 fh.write(json.dumps({"method": meth, "round": -1, "sel": msel, "test": mte}) + "\n")
             rec = mte
         else:
-            th = fl_train(net, clients, union, a, base, par)
+            def cb(r_, th_, meth=meth):
+                if a.ckpt_every and r_ % a.ckpt_every == 0:
+                    with open(log, "a") as fh:
+                        fh.write(json.dumps({"method": meth, "round": r_, "sel": metrics(net, th_, union["sel"]),
+                                             "test": metrics(net, th_, union["te"])}) + "\n")
+            th = fl_train(net, clients, union, a, base, par, cb=cb)
             write(meth, th); rec = metrics(net, th, union["te"])
         last = rec if rec is not None else json.loads(open(log).readlines()[-1])["test"]
         print(f"[{tag}] {meth}: test acc {last['acc']:.4f} EOD {last['EOD']:+.3f}  ({(time.time()-t1)/60:.1f} min)", flush=True)
