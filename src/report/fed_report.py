@@ -87,8 +87,11 @@ def with_w3(recs, prefix, s):
 
 
 PEN_EPS = 0.3
-PROPS = {"fedpen": ("no", "no", "1"), "fedfb": ("no", "no", "4--6"), "fedbcd": ("no", "no", "1"), "fedbcd10": ("no", "no", "1"), "locreg": ("no", "no", "3"), "fairfed": ("no", "yes", "3"),
-         "fairfedrw": ("no", "yes", "2"), "fade": ("no", "yes", "2"), "fadeorc": ("no", "oracle", "2"), "fedhardt": ("yes", "no", "1")}
+# third column: total communication rounds of the hyperparameter grid on the frozen-encoder settings (Phase 1 = 40 rounds, Fed-BCD Phase 2 =
+# 300 rounds + 10% certification per eps or lambda); Bios-LoRA (20 + 150) is given in the caption
+PROPS = {"fedpen": ("no", "no", "2020"), "fedfb": ("no", "no", "160--240"), "fedbcd": ("no", "no", "1360"), "fedbcd10": ("no", "no", "1360"),
+         "locreg": ("no", "no", "120"), "fairfed": ("no", "yes", "120"), "fairfedrw": ("no", "yes", "80"), "fade": ("no", "yes", "80"),
+         "fadeorc": ("no", "oracle", "80"), "fedhardt": ("yes", "no", "41")}
 DEPLOY = ("fedbcd", "fedpen", "fedbcd10", "fedfb", "locreg", "fairfed", "fairfedrw", "fade")
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "celeba_attr": "17--24/100", "bios_surgeon": "33--38/50", "lora_bios": "4--7/10"}
 
@@ -108,9 +111,9 @@ def table(delta, out):
     a = lambda v: f"{v[0]*100:.1f}"
     L = ["\\begin{tabular}{@{}lccc" + "|cc" * len(avail) + "@{}}", "\\toprule",
          " & & & & " + " & ".join(f"\\multicolumn{{2}}{{c}}{{{n}}}" for _, n in avail) + "\\\\",
-         "Method & \\rotatebox{90}{Attr.\\,at test} & \\rotatebox{90}{Self-reports} & \\rotatebox{90}{FL trainings} & "
+         "Method & \\rotatebox{90}{Attr.\\,at test} & \\rotatebox{90}{Self-reports} & \\rotatebox{90}{Rounds} & "
          + " & ".join("$|$EOD$|$ & Acc" for _ in avail) + "\\\\", "\\midrule",
-         "FedAvg & no & no & 1 & " + " & ".join(f"{g(rows[(p, 'fedavg')])} & {a(rows[(p, 'fedavg')])}" for p, _ in avail) + "\\\\"]
+         "FedAvg & no & no & 40 & " + " & ".join(f"{g(rows[(p, 'fedavg')])} & {a(rows[(p, 'fedavg')])}" for p, _ in avail) + "\\\\"]
     for f, name in FAM:
         cells = []
         for p, _ in avail:
