@@ -215,9 +215,30 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
     th = net.init(a.seed)
     nk = np.array([len(c["tr"][1]) for c in clients], dtype=np.float64); w0 = nk / nk.sum()
     omega = w0.copy()
+    if mode == "fedfb":   # one-time secure sums of the global cell counts on the training data
+        n_ = float(sum(len(c["tr"][1]) for c in clients))
+        n11 = float(sum(int(((c["tr"][1] == 1) & (c["tr"][2] == 1)).sum()) for c in clients))
+        n10 = float(sum(int(((c["tr"][1] == 1) & (c["tr"][2] == 0)).sum()) for c in clients))
+        n1 = n11 + n10; lam_fb = n11 / n_                       # Alg. 3: lambda_a initialized at n_{1,a} / n
     for r in range(a.rounds):
         lr = a.lr * 0.5 * (1 + math.cos(math.pi * r / a.rounds))
         w = w0
+        if mode == "fedfb":
+            # mu = L_{1,1} - L_{1,0}: global mean CE on positives of each group (SecAgg of per-client loss sums); update every round (k = 1)
+            with torch.no_grad():
+                S1 = S0 = 0.0
+                for c in clients:
+                    X_, y_, s_ = c["tr"]
+                    if len(y_) == 0: continue
+                    l_ = F.binary_cross_entropy_with_logits(net.logits(th, X_), y_.float(), reduction="none")
+                    S1 += float(l_[(y_ == 1) & (s_ == 1)].sum()); S0 += float(l_[(y_ == 1) & (s_ == 0)].sum())
+                mu = S1 / max(n11, 1) - S0 / max(n10, 1)
+            if r > 0 and mu != 0:
+                lam_fb = float(np.clip(lam_fb + par * np.sign(mu), 0.0, n1 / n_))   # alpha mu / ||mu|| with A = 2, projected on Lambda
+            for c in clients:   # local objective lam L_{1,1} + (n_1/n - lam) L_{1,0} + n_0/n L_{0,*} as per-sample weights (global counts)
+                X_, y_, s_ = c["tr"]; sw_ = torch.ones(len(y_), device=DEV)
+                sw_[(y_ == 1) & (s_ == 1)] = lam_fb * n_ / max(n11, 1); sw_[(y_ == 1) & (s_ == 0)] = (n1 / n_ - lam_fb) * n_ / max(n10, 1)
+                c["_fb"] = sw_
         if mode in ("fairfed", "fairfedrw"):
             Fg = local_eod(net, th, union["tr"])
             Fl = [local_eod(net, th, c["tr"]) for c in clients]
@@ -232,22 +253,28 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag=""):
                 Xf_, yf_, sf_ = c["fd"]
                 if ((sf_ == 1) & (yf_ == 1)).any() and ((sf_ == 0) & (yf_ == 1)).any():
                     extra = lambda t, D=c["fd"]: par * soft_eod(net, t, D) ** 2
-            sw = c.setdefault("_rw", reweigh(c["tr"])) if mode == "fairfedrw" else None
+            sw = c.setdefault("_rw", reweigh(c["tr"])) if mode == "fairfedrw" else (c["_fb"] if mode == "fedfb" else None)
             thetas.append(local_train(net, th, c["tr"], a.local_epochs, lr, a.bs, gen, extra, sw))
         if mode in ("fade", "fadeorc"):
             src = [(c["fd"] if mode == "fade" else union["fd"]) for c in clients]
             f = [local_eod(net, t_, D_) for t_, D_ in zip(thetas, src)]
             w = fade_weights(f, w0, par)
         th = sum(float(wi) * t_ for wi, t_ in zip(w, thetas))
+    if mode == "fedfb":
+        print(f"  fedfb alpha {par}: final lambda {lam_fb:.4f} (init {n11 / n_:.4f}, max {n1 / n_:.4f})", flush=True)
     return th
 
 
-def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=None, mode="switch", rho=1.0):
+def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=None, mode="switch", rho=1.0, beta=0.05):
     """Algorithm 2. Every aggregate is a (Horvitz-Thompson weighted) sum of client terms.
     pen = lambda: ablation without the basin (W2 of the review), d = grad(L_gd + lambda U^2) from the same global sums at every round,
     no switching, no slack (eps is ignored except for the record).
     mode (review W2 follow-up): "switch" = Algorithm 2; "split" = same switching rule with separate server-Adam states for fairness and
     restore steps; "dual" = joint step d = grad U^2 + lam grad L with dual ascent lam <- max(0, lam + rho (L - (1+eps)L*) / L*);
+    "fedfair" / "fedfairsgd" (review W3) = FedFair (Chu et al. 2021): Lagrangian of min L s.t. |mean_i D_i| <= eps, D_i = client i's LOCAL
+    gap of mean CE on positives (s=1 minus s=0) on its training data (clients missing a cell are left out of the mean), AGP updates
+    d = grad L + (la - lb) grad Dbar, la <- max((1 - g b) la + b Dbar - b eps, 0), lb <- max((1 - g b) lb - b Dbar - b eps, 0), g = .001;
+    "fedfair" uses our server Adam, "fedfairsgd" the paper's plain step alpha = .05.
     "dualacc" = same joint step, constraint on guard ACCURACY (secure count of correct guard predictions): A >= A* - eps,
     lam <- max(0, lam + rho (A* - eps - A))."""
     n = len(clients)
@@ -279,7 +306,17 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
     th = th0.clone().requires_grad_(True)
     opt = torch.optim.Adam([th], lr=a.lr2, betas=(getattr(a, "beta1", 0.9), 0.999))
     opt_r = torch.optim.Adam([th], lr=a.lr2, betas=(getattr(a, "beta1", 0.9), 0.999)) if mode == "split" else opt
-    U_prev = U_star; n_restore = 0; lam = 0.0
+    U_prev = U_star; n_restore = 0; lam = 0.0; la = lb = 0.0
+    if mode == "fedfairsgd":
+        opt = opt_r = torch.optim.SGD([th], lr=0.05)
+
+    def dbar(th):
+        Ds = []
+        for c in clients:
+            X_, y_, s_ = c["tr"]; f1, f0 = (y_ == 1) & (s_ == 1), (y_ == 1) & (s_ == 0)
+            if f1.any() and f0.any():
+                l_ = F.binary_cross_entropy_with_logits(net.logits(th, X_), y_.float(), reduction="none"); Ds.append(l_[f1].mean() - l_[f0].mean())
+        return sum(Ds) / len(Ds)
     recs = []
     for t in range(1, a.rounds2 + 1):
         if m is None:
@@ -288,7 +325,12 @@ def fedbcd(net, th0, clients, union, eps, a, m=None, log=None, variant="", pen=N
             idx = rng.choice(n, m, replace=True, p=pi)
             w = [1.0 / (m * pi[i]) for i in idx]
         U, L, A = sums(th, idx, w); use = opt
-        if mode in ("dual", "dualacc"):
+        if mode in ("fedfair", "fedfairsgd"):
+            Db = dbar(th); g_ = 0.001
+            d = torch.autograd.grad(L + (la - lb) * Db, th)[0]; Dv = float(Db)
+            la, lb = max((1 - g_ * beta) * la + beta * Dv - beta * eps, 0.0), max((1 - g_ * beta) * lb - beta * Dv - beta * eps, 0.0)
+            lam = la - lb
+        elif mode in ("dual", "dualacc"):
             gU = torch.autograd.grad(U * U, th, retain_graph=True)[0]; gL = torch.autograd.grad(L, th)[0]
             d = gU + lam * gL
             viol = (float(L) - c_abs) / L_star if mode == "dual" else (A_star - eps) - float(A)
@@ -389,6 +431,9 @@ def main():
         elif base == "fedpen":   # global-penalty fine-tuning from theta* (same sums as Fed-BCD, no basin)
             m = int(parts[2]) if len(parts) > 2 else None
             fedbcd(net, th_star, clients, union, 0.0, a, m=m, log=log, variant=meth, pen=par)
+            rec = None
+        elif base in ("fedfair", "fedfairsgd"):   # W3: FedFair warm-started from theta*; parts[2] = dual step beta
+            fedbcd(net, th_star, clients, union, par, a, log=log, variant=meth, mode=base, beta=float(parts[2]) if len(parts) > 2 else 0.05)
             rec = None
         elif base in ("fedsplit", "feddual", "feddualacc"):   # W2 follow-up optimizers (full participation; parts[2] = rho)
             mode = {"fedsplit": "split", "feddual": "dual", "feddualacc": "dualacc"}[base]

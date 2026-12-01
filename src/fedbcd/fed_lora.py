@@ -13,6 +13,13 @@ Methods (same names and log format as src/fedbcd/fed_acs.py, so src/report/fed_r
   fade:lam          FADE-OptW with self-reports (client model, own fairness split, soft EOD)
   fadeorc:lam       FADE-OptW with oracle reports (client model on the union fairness split)
   locreg:lam        FedIT where each client adds lam * U_i^2 (soft EOD on a minibatch of its own fairness split, if both cells exist)
+  Review W2/W3 (as in src/fedbcd/fed_acs.py):
+  fedpen:lam        global-penalty fine-tuning from the FedAvg adapter, d = grad(L + lam U^2) from the same sums, no basin
+  fedfb:alpha       FedFB (Zeng et al., EO, Alg. 3) from scratch: per-sample weights lam n/n11 (y=1,s=1), (n1/n - lam) n/n10 (y=1,s=0), 1 (y=0),
+                    lam <- clip(lam + alpha sign(L11 - L10), 0, n1/n) every round, L1a = pooled mean CE of positives of group a (estimated on
+                    a fixed subsample of <= 300 training positives per client and group)
+  fedfair:eps:beta  FedFair (Chu et al. 2021) AGP Lagrangian from the FedAvg adapter, D_i = client i's local CE gap on the positives of its guard
+                    subset (clients missing a group left out of the mean), server Adam; fedfairsgd:eps = plain step .05 (paper), beta .05
 """
 from __future__ import annotations
 
@@ -124,8 +131,27 @@ def fl_train(model, data, clients, union_fd, a, mode="fedavg", par=0.0, tag=""):
     gstate = model.adapter_state()
     nk = np.array([len(c["tr"]) for c in clients], dtype=np.float64); w0 = nk / nk.sum(); omega = w0.copy()
     sws = [reweigh(data["y"][c["tr"]].numpy(), data["s"][c["tr"]].numpy()) for c in clients] if mode == "fairfedrw" else None
+    if mode == "fedfb":
+        Yn, Sn = data["y"].numpy(), data["s"].numpy()
+        n_ = float(sum(len(c["tr"]) for c in clients))
+        n11 = float(sum(int(((Yn[c["tr"]] == 1) & (Sn[c["tr"]] == 1)).sum()) for c in clients))
+        n10 = float(sum(int(((Yn[c["tr"]] == 1) & (Sn[c["tr"]] == 0)).sum()) for c in clients))
+        n1 = n11 + n10; lam_fb = n11 / n_
+        rs = np.random.default_rng(500 + a.seed)
+        sub = {g: np.concatenate([rs.permutation(c["tr"][(Yn[c["tr"]] == 1) & (Sn[c["tr"]] == g)])[:300] for c in clients]) for g in (0, 1)}
     for r in range(a.rounds):
         t0 = time.time(); w = w0
+        if mode == "fedfb":
+            model.load_adapter_state(gstate)
+            Lg = {g: float(-np.log(np.clip(predict(model, data, sub[g], device=DEV), 1e-7, 1)).mean()) for g in (0, 1)}
+            mu = Lg[1] - Lg[0]
+            if r > 0 and mu != 0:
+                lam_fb = float(np.clip(lam_fb + par * np.sign(mu), 0.0, n1 / n_))
+            sws = []
+            for c in clients:
+                yc, sc = Yn[c["tr"]], Sn[c["tr"]]; sw_ = np.ones(len(yc), dtype=np.float32)
+                sw_[(yc == 1) & (sc == 1)] = lam_fb * n_ / max(n11, 1); sw_[(yc == 1) & (sc == 0)] = (n1 / n_ - lam_fb) * n_ / max(n10, 1)
+                sws.append(torch.tensor(sw_))
         if mode in ("fairfed", "fairfedrw"):
             model.load_adapter_state(gstate)
             Fg = local_eod(model, data, union_fd, soft=False)
@@ -143,13 +169,13 @@ def fl_train(model, data, clients, union_fd, a, mode="fedavg", par=0.0, tag=""):
         if mode in ("fade", "fadeorc"):
             w = fade_weights([np.nan if v is None else v for v in reports], w0, par)
         gstate = factor_avg(states, w)
-        print(f"[{tag}] {mode}:{par:g} round {r} ({time.time()-t0:.0f}s)", flush=True)
+        print(f"[{tag}] {mode}:{par:g} round {r} ({time.time()-t0:.0f}s)" + (f" lam {lam_fb:.4f} mu {mu:+.4f}" if mode == "fedfb" else ""), flush=True)
     model.load_adapter_state(gstate)
     return gstate
 
 
 # ---------------------------------------------------------------- Fed-BCD
-def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
+def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, pen=None, mode="switch", beta=0.05):
     """Fed-BCD on Bios-LoRA: debias the trained adapters inside the certified basin (switching or penalty rule)."""
     model.load_adapter_state(gstate); model.set_trainable(True); model.eval()
     params = [p for p in model.parameters() if p.requires_grad]
@@ -159,6 +185,11 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
     N11 = sum(int(((S[c["fd"]] == 1) & (Y[c["fd"]] == 1)).sum()) for c in clients)
     N01 = sum(int(((S[c["fd"]] == 0) & (Y[c["fd"]] == 1)).sum()) for c in clients)
     NG = sum(len(g) for g in guards)
+    dcells = []   # FedFair: positives of each group in the client's guard subset; clients missing a group are left out
+    for g in guards:
+        p1, p0 = g[((Y[g] == 1) & (S[g] == 1)).numpy()], g[((Y[g] == 1) & (S[g] == 0)).numpy()]
+        dcells.append((p1, p0) if len(p1) and len(p0) else None)
+    NDEF = max(1, sum(x is not None for x in dcells))
 
     def accum(kind, need_grad=True):
         """Sum over clients of the client terms (U_i or guard-loss share); grads accumulated in p.grad."""
@@ -169,6 +200,10 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
                 yi, si = Y[c["fd"]], S[c["fd"]]
                 keep = c["fd"][(yi == 1).numpy()]; coef = torch.where(S[keep] == 1, 1.0 / N11, -1.0 / N01)
                 idx = keep
+            elif kind == "D":
+                if dcells[k] is None: continue
+                p1, p0 = dcells[k]; idx = np.concatenate([p1, p0])
+                coef = torch.cat([torch.full((len(p1),), 1.0 / (NDEF * len(p1))), torch.full((len(p0),), -1.0 / (NDEF * len(p0)))])
             else:
                 idx = guards[k]; coef = None
             for b in batches(len(idx), a.bs2):
@@ -177,6 +212,8 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
                     logits = model(x[:, :L], m[:, :L]).float()
                 if kind == "U":
                     v = (torch.softmax(logits, -1)[:, 1] * coef[b].to(DEV)).sum()
+                elif kind == "D":
+                    v = (F.cross_entropy(logits, Y[bi].to(DEV), reduction="none") * coef[b].to(DEV)).sum()
                 else:
                     v = F.cross_entropy(logits, Y[bi].to(DEV), reduction="sum") / NG
                 if need_grad: v.backward()
@@ -185,12 +222,18 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
 
     U_prev, _ = accum("U", need_grad=False)
     L_star, _ = accum("L", need_grad=False)
-    opt = torch.optim.Adam(params, lr=a.lr2)
-    recs, n_restore = [], 0
+    opt = torch.optim.Adam(params, lr=a.lr2) if mode != "fedfairsgd" else torch.optim.SGD(params, lr=0.05)
+    recs, n_restore = [], 0; la = lb = 0.0
     for t in range(1, a.rounds2 + 1):
         U, gU = accum("U")
         L, gL = accum("L")
-        if L > (1 + eps) * L_star:
+        if mode in ("fedfair", "fedfairsgd"):
+            D, gD = accum("D"); g_ = 0.001
+            d = [gl + (la - lb) * gd for gl, gd in zip(gL, gD)]
+            la, lb = max((1 - g_ * beta) * la + beta * D - beta * eps, 0.0), max((1 - g_ * beta) * lb - beta * D - beta * eps, 0.0)
+        elif pen is not None:
+            d = [gl + 2 * pen * U * gu for gl, gu in zip(gL, gU)]
+        elif L > (1 + eps) * L_star:
             d = gL; n_restore += 1
         else:
             d = [2 * U_prev * g for g in gU]
@@ -202,7 +245,7 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant):
                 L_cert, _ = accum("L", need_grad=False); U_cert, _ = accum("U", need_grad=False)
             msel, _ = ev(model, data, union_sel); mte, _ = ev(model, test)
             recs.append({"method": variant, "round": t, "n_restore": n_restore, "U_fd": U, "L": L, "L_cert": L_cert,
-                         "U_cert": U_cert, "L_star": L_star, "sel": slim(msel), "test": slim(mte)})
+                         "U_cert": U_cert, "L_star": L_star, "lam": la - lb, "sel": slim(msel), "test": slim(mte)})
             print(f"[{a.tag}] {variant} r{t} L/L*={L_cert/L_star-1:+.3f} U={U_cert:+.3f} sel EOD {msel['EOD']:+.3f} "
                   f"test acc {mte['acc']:.4f} EOD {mte['EOD']:+.3f}", flush=True)
     with open(log, "a") as fh:
@@ -260,8 +303,11 @@ def main():
         if meth in done: continue
         base, par = meth.split(":")[0], float(meth.split(":")[1])
         t1 = time.time()
-        if base == "fedbcd":
-            fedbcd(model, tr, clients, gstate, par, a, union_sel, test, log, meth)
+        if base in ("fedbcd", "fedpen", "fedfair", "fedfairsgd"):
+            parts = meth.split(":")
+            kw = {"fedbcd": {}, "fedpen": {"pen": par}, "fedfair": {"mode": "fedfair", "beta": float(parts[2]) if len(parts) > 2 else 0.05},
+                  "fedfairsgd": {"mode": "fedfairsgd"}}[base]
+            fedbcd(model, tr, clients, gstate, 0.0 if base == "fedpen" else par, a, union_sel, test, log, meth, **kw)
             print(f"[{a.tag}] {meth} done ({(time.time()-t1)/60:.1f} min)", flush=True)
         elif base == "fedhardt":
             from .acs_baselines import hardt

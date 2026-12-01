@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RES = ROOT / "results" / "fed_acs"
 DATA = [("income", "ACSIncome"), ("pubcov", "ACSPubCov"), ("adult_a0.5", "Adult"), ("celeba_attr", "CelebA"),
         ("bios_surgeon", "Bios"), ("lora_bios", "Bios-LoRA")]
-FAM = [("fedbcd", "Fed-BCD (ours)"), ("fedbcd10", "Fed-BCD, 10 cl./round"), ("locreg", "Local penalty"),
+FAM = [("fedbcd", "Fed-BCD (ours)"), ("fedbcd10", "Fed-BCD, 10 cl./round"), ("fedfb", "FedFB"), ("locreg", "Local penalty"),
        ("fairfed", "FairFed"), ("fairfedrw", "FairFed + reweighing"), ("fade", "FADE (self-reports)"),
        ("fadeorc", "FADE (oracle reports)$^\\dagger$"), ("fedhardt", "Fed.\\ post-processing$^\\ddagger$")]
 COL = {"fedbcd": "#2a78d6", "locreg": "#eb6834", "fairfed": "#1baf7a", "fairfedrw": "#eda100", "fade": "#e87ba4",
@@ -68,9 +68,19 @@ def select(recs, fam, delta):
     return min(ok, key=lambda r: abs(r["sel"]["EOD"]))
 
 
-PROPS = {"fedbcd": ("no", "no", "1"), "fedbcd10": ("no", "no", "1"), "locreg": ("no", "no", "3"), "fairfed": ("no", "yes", "3"),
+def with_w3(recs, prefix, s):
+    """add the FedFB runs of the W3 baseline sweep (<tag>_w3, final models over the alpha grid)"""
+    f = RES / f"{prefix}_s{s}_w3" / "log.jsonl"
+    if f.exists():
+        for l in open(f):
+            r = json.loads(l)
+            if r["method"].startswith("fedfb:"): recs[r["method"]].append(r)
+    return recs
+
+
+PROPS = {"fedfb": ("no", "no", "4--6"), "fedbcd": ("no", "no", "1"), "fedbcd10": ("no", "no", "1"), "locreg": ("no", "no", "3"), "fairfed": ("no", "yes", "3"),
          "fairfedrw": ("no", "yes", "2"), "fade": ("no", "yes", "2"), "fadeorc": ("no", "oracle", "2"), "fedhardt": ("yes", "no", "1")}
-DEPLOY = ("fedbcd", "fedbcd10", "locreg", "fairfed", "fairfedrw", "fade")
+DEPLOY = ("fedbcd", "fedbcd10", "fedfb", "locreg", "fairfed", "fairfedrw", "fade")
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "celeba_attr": "17--24/100", "bios_surgeon": "33--38/50", "lora_bios": "4--7/10"}
 
 
@@ -79,7 +89,7 @@ def table(delta, out):
     avail = [(p, n) for p, n in DATA if seeds(p)]
     rows, per_seed = {}, {}
     for p, _ in avail:
-        S = [load_seed(p, s) for s in seeds(p)]
+        S = [with_w3(load_seed(p, s), p, s) for s in seeds(p)]
         rows[(p, "fedavg")] = np.array([[r["fedavg"][0]["test"]["acc"], abs(r["fedavg"][0]["test"]["EOD"])] for r in S]).mean(0)
         for f, _ in FAM:
             if not any(family(m) == f for m in S[0]): continue
