@@ -6,6 +6,7 @@ FedAvg on the selection split, smallest selection |EOD|):
   switching rule (ablation)             certified checkpoints (L_cert <= (1+eps) L*) at the same rounds
   averaged local gaps (ablation)        penalty rule on the mean of the clients' local soft gaps (FedFair's estimator), same certificate
   FedFair                               Phase-2 runs from theta* (Adam and SGD variants), checkpoints at the same rounds
+  local last-layer FT (Zhou & Goel 2025) per-client heads, 6 alphas x steps 25,50,100,200 (src/fedbcd/localft.py)
   FedFB, local penalty, FairFed(+RW)    reruns with checkpoints at rounds 10,20,30,40 (Bios-LoRA 10,20), scripts/run_bck.sh
   FADE, FADE oracle, post-processing    final models of their grids (fewer candidates, not deployable or ~FedAvg)
 Marks our cell with a star when Fed-BCD has a smaller test gap than every deployable baseline on every seed.
@@ -26,20 +27,22 @@ PEN = lambda m, r: r.get("L_cert", r["L"]) <= 1.3 * r["L_star"]
 SW = lambda m, r: r.get("L_cert", r["L"]) <= (1 + float(m.split(":")[1])) * r["L_star"]
 # key -> (label, attr at test, self-reports, rounds (frozen-encoder grid), source, method predicate, certificate, budget rounds)
 FAMS = {
-    "pen": ("Fed-BCD (ours)", "no", "no", "2020", "R", lambda m: m.startswith("fedpen:"), PEN, P2),
-    "sw": ("\\quad switching rule", "no", "no", "1360", "R", lambda m: m.startswith("fedbcd:") and len(m.split(":")) == 2, SW, P2),
+    "pen": ("Fed-BCD, penalty rule", "no", "no", "2020", "R", lambda m: m.startswith("fedpen:"), PEN, P2),
+    "sw": ("Fed-BCD, switching rule", "no", "no", "1360", "R", lambda m: m.startswith("fedbcd:") and len(m.split(":")) == 2, SW, P2),
     "loc": ("\\quad averaged local gaps", "no", "no", "2020", "ploc", lambda m: m.startswith("fedpenloc:"), PEN, P2),
     "fedfair": ("FedFair", "no", "no", "4000", "w3", lambda m: m.startswith("fedfair"), None, P2),
     "fedfb": ("FedFB", "no", "no", "240", "bck", lambda m: m.startswith("fedfb:"), None, BL),
     "locreg": ("Local penalty", "no", "no", "240", "bck", lambda m: m.startswith("locreg:"), None, BL),
+    "lft": ("Local last-layer FT$^\\S$", "no", "no", "40", "lft", lambda m: m.startswith("localft:"), None, None),
     "fairfed": ("FairFed", "no", "yes", "120", "bck", lambda m: m.startswith("fairfed:"), None, BL),
     "fairfedrw": ("FairFed + reweighing", "no", "yes", "80", "bck", lambda m: m.startswith("fairfedrw:"), None, BL),
     "fade": ("FADE (self-reports)", "no", "yes", "80", "R", lambda m: m.startswith("fade:"), None, None),
     "fadeorc": ("FADE (oracle reports)$^\\dagger$", "no", "oracle", "80", "R", lambda m: m.startswith("fadeorc:"), None, None),
     "fedhardt": ("Fed.\\ post-processing$^\\ddagger$", "yes", "no", "41", "R", lambda m: m.startswith("fedhardt:"), None, None),
 }
-ABL, NODEP = ("sw", "loc"), ("fadeorc", "fedhardt")
-BASE = [k for k in FAMS if k not in ("pen",) + ABL + NODEP]
+ABL, NODEP, OURS = ("loc",), ("fadeorc", "fedhardt"), ("pen", "sw")
+HIDE = ("lft",)   # one model per client: different deployment, reported in the supplement (src/report/lft_table.py), not ranked
+BASE = [k for k in FAMS if k not in OURS + ABL + NODEP + HIDE]
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "adult_a5": "0/10", "celeba_attr": "17--24/100",
            "bios_surgeon": "33--38/50", "lora_bios": "4--7/10"}
 
@@ -68,7 +71,7 @@ def setting(p):
     for s in (0, 1, 2):
         try: R = with_w3(load_seed(p, s), p, s)
         except FileNotFoundError: continue
-        src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck"))}
+        src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck")), "lft": logs(p, s, ("_lft",))}
         base = R["fedavg"][0]; rows["fedavg"].append((abs(base["test"]["EOD"]), base["test"]["acc"], "fedavg"))
         for k, (_, _, _, _, so, mp, cert, rounds) in FAMS.items():
             c = [r for m, rs in src[so].items() if mp(m) for r in rs]
@@ -86,16 +89,15 @@ def setting(p):
 def cells(rows, keys):
     """Formatted table cells (best mean in bold, star when ahead on every seed)."""
     full = {k: v for k, v in rows.items() if len(v) == 3}
-    best = min((np.mean([x[0] for x in full[k]]) for k in ["pen"] + BASE if k in full), default=None)
-    star = "pen" in full and all(k in full for k in BASE) and all(
-        full["pen"][i][0] < full[k][i][0] for k in BASE for i in range(3))
+    best = min((np.mean([x[0] for x in full[k]]) for k in list(OURS) + BASE if k in full), default=None)
+    star = {o: o in full and all(k in full for k in BASE) and all(full[o][i][0] < full[k][i][0] for k in BASE for i in range(3)) for o in OURS}
     out = {}
     for k in keys:
         if k not in full: out[k] = "-- & --"; continue
         g = np.mean([x[0] for x in full[k]]); a = 100 * np.mean([x[1] for x in full[k]])
         gs = f"{g:.3f}".lstrip("0")
-        if k in ["pen"] + BASE and best is not None and abs(g - best) < 5e-4: gs = f"\\textbf{{{gs}}}"
-        if k == "pen" and star: gs += "$^\\star$"
+        if k in list(OURS) + BASE and best is not None and abs(g - best) < 5e-4: gs = f"\\textbf{{{gs}}}"
+        if k in OURS and star[k]: gs += "$^\\star$"
         out[k] = f"{gs} & {a:.1f}"
     return out
 
@@ -112,6 +114,7 @@ def write(sets, path):
          + " & ".join(["$|$EOD$|$ & Acc"] * n) + "\\\\", "\\midrule"]
     L.append("FedAvg & no & no & 40 & " + " & ".join(C[p]["fedavg"] for p, _ in sets) + "\\\\")
     for k, (lab, at, sr, rd, *_) in FAMS.items():
+        if k in HIDE: continue
         if k == "fedfair" or k == "fadeorc": L.append("\\midrule")
         L.append(f"{lab} & {at} & {sr} & {rd} & " + " & ".join(C[p][k] for p, _ in sets) + "\\\\")
     L += ["\\midrule", "\\multicolumn{4}{@{}l}{clients with $<$5 minority positives (fairness split)} & "
