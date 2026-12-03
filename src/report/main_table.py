@@ -34,6 +34,8 @@ FAMS = {
     "fedfb": ("FedFB", "no", "no", "240", "bck", lambda m: m.startswith("fedfb:"), None, BL),
     "locreg": ("Local penalty", "no", "no", "240", "bck", lambda m: m.startswith("locreg:"), None, BL),
     "lft": ("Local last-layer FT$^\\S$", "no", "no", "40", "lft", lambda m: m.startswith("localft:"), None, None),
+    "fedfb340": ("\\quad 340 rounds", "no", "no", "2040", "long", lambda m: m.startswith("fedfb:"), None, ({120, 190, 270, 340}, set())),
+    "locreg340": ("\\quad 340 rounds ", "no", "no", "2040", "long", lambda m: m.startswith("locreg:"), None, ({120, 190, 270, 340}, set())),
     "fairfed": ("FairFed", "no", "yes", "120", "bck", lambda m: m.startswith("fairfed:"), None, BL),
     "fairfedrw": ("FairFed + reweighing", "no", "yes", "80", "bck", lambda m: m.startswith("fairfedrw:"), None, BL),
     "fade": ("FADE (self-reports)", "no", "yes", "80", "R", lambda m: m.startswith("fade:"), None, None),
@@ -59,6 +61,16 @@ def logs(p, s, sufs):
     return out
 
 
+def logs_glob(p, s):
+    """340-round baselines (scripts/run_long.sh): one directory per method, <p>_s<s>_long_<method>."""
+    out = collections.defaultdict(list)
+    for f in sorted(RES.glob(f"{p}_s{s}_long_*/log.jsonl")):
+        for l in open(f):
+            r = json.loads(l)
+            if r["method"] not in ("fedavg", "fedavg:0"): out[r["method"]].append(r)
+    return out
+
+
 def pick(base, cands):
     """Selection rule: smallest selection |EOD| among candidates within one accuracy point of the start."""
     ok = [r for r in [base] + cands if r["sel"]["acc"] >= base["sel"]["acc"] - 0.01]
@@ -71,7 +83,7 @@ def setting(p):
     for s in (0, 1, 2):
         try: R = with_w3(load_seed(p, s), p, s)
         except FileNotFoundError: continue
-        src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck")), "lft": logs(p, s, ("_lft",))}
+        src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck")), "lft": logs(p, s, ("_lft",)), "long": logs_glob(p, s)}
         base = R["fedavg"][0]; rows["fedavg"].append((abs(base["test"]["EOD"]), base["test"]["acc"], "fedavg"))
         for k, (_, _, _, _, so, mp, cert, rounds) in FAMS.items():
             c = [r for m, rs in src[so].items() if mp(m) for r in rs]
@@ -113,8 +125,9 @@ def write(sets, path):
          "Method & \\rotatebox{90}{Attr.\\,at test} & \\rotatebox{90}{Self-reports} & \\rotatebox{90}{Rounds} & "
          + " & ".join(["$|$EOD$|$ & Acc"] * n) + "\\\\", "\\midrule"]
     L.append("FedAvg & no & no & 40 & " + " & ".join(C[p]["fedavg"] for p, _ in sets) + "\\\\")
-    for k, (lab, at, sr, rd, *_) in FAMS.items():
-        if k in HIDE: continue
+    ORDER = ["pen", "sw", "loc", "fedfair", "fedfb", "fedfb340", "locreg", "locreg340", "fairfed", "fairfedrw", "fade", "fadeorc", "fedhardt"]
+    for k in ORDER:
+        lab, at, sr, rd, *_ = FAMS[k]
         if k == "fedfair" or k == "fadeorc": L.append("\\midrule")
         L.append(f"{lab} & {at} & {sr} & {rd} & " + " & ".join(C[p][k] for p, _ in sets) + "\\\\")
     L += ["\\midrule", "\\multicolumn{4}{@{}l}{clients with $<$5 minority positives (fairness split)} & "

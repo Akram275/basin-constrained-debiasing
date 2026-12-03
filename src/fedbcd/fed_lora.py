@@ -282,6 +282,7 @@ def main():
     ap.add_argument("--methods", default="fedbcd:0.03,fedbcd:0.1,fedbcd:0.3,fedhardt:0.005,fedhardt:0.01,fedhardt:0.02,fedhardt:0.05,"
                                          "fairfed:0.1,fairfed:1,fairfedrw:1,fade:0.1,fadeorc:0.1,locreg:1,locreg:10,locreg:100")
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--save-theta-at", type=int, default=0, help="review 7: baselines save the adapter at this round -> adapter_start.pt")
     ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
     a = ap.parse_args()
     a.tag = a.tag or f"lora_bios_s{a.seed}"
@@ -331,6 +332,7 @@ def main():
                 fh.write(json.dumps({"method": meth, "round": -1, "sel": msel, "test": mte}) + "\n")
         else:
             def cb(r_, meth=meth):
+                if a.save_theta_at and r_ == a.save_theta_at: torch.save(model.adapter_state(), out / "adapter_start.pt")
                 if a.ckpt_every and r_ % a.ckpt_every == 0:
                     msel, _ = ev(model, tr, union_sel); mte, _ = ev(model, test)
                     with open(log, "a") as fh:

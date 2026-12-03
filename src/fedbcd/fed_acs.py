@@ -396,6 +396,7 @@ def main():
                                          "locreg:1,locreg:10,locreg:100")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
+    ap.add_argument("--save-theta-at", type=int, default=0, help="review 7: baselines save their parameters at this round -> theta_start.pt (Fed-BCD from FedFB)")
     ap.add_argument("--save-ckpts", action="store_true", help="Fed-BCD: save the parameters of every logged checkpoint (hybrid baseline)")
     a = ap.parse_args()
     REG["wd"] = a.wd
@@ -464,6 +465,7 @@ def main():
             rec = mte
         else:
             def cb(r_, th_, meth=meth):
+                if a.save_theta_at and r_ == a.save_theta_at: torch.save(th_.detach().cpu(), out / "theta_start.pt")
                 if a.ckpt_every and r_ % a.ckpt_every == 0:
                     with open(log, "a") as fh:
                         fh.write(json.dumps({"method": meth, "round": r_, "sel": metrics(net, th_, union["sel"]),
