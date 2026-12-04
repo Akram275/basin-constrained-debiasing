@@ -5,6 +5,7 @@ FedAvg on the selection split, smallest selection |EOD|):
   Fed-BCD (penalty rule, the method)    certified checkpoints (L_cert <= 1.3 L*) at rounds 80,150,230,300 (Bios-LoRA 80,150)
   switching rule (ablation)             certified checkpoints (L_cert <= (1+eps) L*) at the same rounds
   averaged local gaps (ablation)        penalty rule on the mean of the clients' local soft gaps (FedFair's estimator), same certificate
+  started from FedFB (not ranked)       penalty rule from this table's FedFB model, read from compose.json (run src.report.compose_table, then rerun)
   FedFair                               Phase-2 runs from theta* (Adam and SGD variants), checkpoints at the same rounds
   local last-layer FT (Zhou & Goel 2025) per-client heads, 6 alphas x steps 25,50,100,200 (src/fedbcd/localft.py)
   FedFB, local penalty, FairFed(+RW)    reruns with checkpoints at rounds 10,20,30,40 (Bios-LoRA 10,20), scripts/run_bck.sh
@@ -28,6 +29,7 @@ SW = lambda m, r: r.get("L_cert", r["L"]) <= (1 + float(m.split(":")[1])) * r["L
 # key -> (label, attr at test, self-reports, rounds (frozen-encoder grid), source, method predicate, certificate, budget rounds)
 FAMS = {
     "pen": ("Fed-BCD, penalty rule", "no", "no", "2020", "R", lambda m: m.startswith("fedpen:"), PEN, P2),
+    "cmp": ("\\quad started from FedFB", "no", "no", "2220", "cmp", None, None, None),
     "sw": ("Fed-BCD, switching rule", "no", "no", "1360", "R", lambda m: m.startswith("fedbcd:") and len(m.split(":")) == 2, SW, P2),
     "loc": ("\\quad averaged local gaps", "no", "no", "2020", "ploc", lambda m: m.startswith("fedpenloc:"), PEN, P2),
     "fedfair": ("FedFair", "no", "no", "4000", "w3", lambda m: m.startswith("fedfair"), None, P2),
@@ -42,7 +44,7 @@ FAMS = {
     "fadeorc": ("FADE (oracle reports)$^\\dagger$", "no", "oracle", "80", "R", lambda m: m.startswith("fadeorc:"), None, None),
     "fedhardt": ("Fed.\\ post-processing$^\\ddagger$", "yes", "no", "41", "R", lambda m: m.startswith("fedhardt:"), None, None),
 }
-ABL, NODEP, OURS = ("loc",), ("fadeorc", "fedhardt"), ("pen", "sw")
+ABL, NODEP, OURS = ("loc", "cmp"), ("fadeorc", "fedhardt"), ("pen", "sw")
 HIDE = ("lft",)   # one model per client: different deployment, reported in the supplement (src/report/lft_table.py), not ranked
 BASE = [k for k in FAMS if k not in OURS + ABL + NODEP + HIDE]
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "adult_a5": "0/10", "celeba_attr": "17--24/100",
@@ -86,6 +88,11 @@ def setting(p):
         src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck")), "lft": logs(p, s, ("_lft",)), "long": logs_glob(p, s)}
         base = R["fedavg"][0]; rows["fedavg"].append((abs(base["test"]["EOD"]), base["test"]["acc"], "fedavg"))
         for k, (_, _, _, _, so, mp, cert, rounds) in FAMS.items():
+            if so == "cmp":   # penalty rule started from the FedFB model of this table (src/report/compose_table.py, run after this script)
+                cf = RES / "compose.json"
+                cm = json.load(open(cf)).get(f"{p}/fb40") if cf.exists() else None
+                if cm: rows[k].append((cm[s]["comp"], cm[s]["comp_acc"], cm[s]["pick"]))
+                continue
             c = [r for m, rs in src[so].items() if mp(m) for r in rs]
             if rounds is not None:
                 rs_ = rounds[1] if lora else rounds[0]
@@ -125,7 +132,7 @@ def write(sets, path):
          "Method & \\rotatebox{90}{Attr.\\,at test} & \\rotatebox{90}{Self-reports} & \\rotatebox{90}{Rounds} & "
          + " & ".join(["$|$EOD$|$ & Acc"] * n) + "\\\\", "\\midrule"]
     L.append("FedAvg & no & no & 40 & " + " & ".join(C[p]["fedavg"] for p, _ in sets) + "\\\\")
-    ORDER = ["pen", "sw", "loc", "fedfair", "fedfb", "fedfb340", "locreg", "locreg340", "fairfed", "fairfedrw", "fade", "fadeorc", "fedhardt"]
+    ORDER = ["pen", "loc", "cmp", "sw", "fedfair", "fedfb", "fedfb340", "locreg", "locreg340", "fairfed", "fairfedrw", "fade", "fadeorc", "fedhardt"]
     for k in ORDER:
         lab, at, sr, rd, *_ = FAMS[k]
         if k == "fedfair" or k == "fadeorc": L.append("\\midrule")
