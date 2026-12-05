@@ -164,16 +164,20 @@ def reweigh(D):
     return w
 
 
-def local_train(net, th0, D, epochs, lr, bs, gen, extra=None, sw=None):
+def local_train(net, th0, D, epochs, lr, bs, gen, extra=None, sw=None, steps=None):
+    """steps (review 10, post-hoc fine-tuning baselines): a fixed number of minibatch steps instead of `epochs` epochs."""
     th = th0.clone().requires_grad_(True)
     opt = torch.optim.Adam([th], lr=lr, weight_decay=REG["wd"])
     X, y, s = D; n = len(y)
     if n == 0:
         return th0.clone()
-    for _ in range(epochs):
+    for _ in range(epochs if steps is None else 1):
         perm = torch.randperm(n, device=DEV, generator=gen)
-        for i in range(max(1, n // bs)):
-            b = perm[i * bs:(i + 1) * bs]
+        if steps is not None:
+            perm = torch.randint(0, n, (steps * min(bs, n),), device=DEV, generator=gen)
+        nb = max(1, n // bs) if steps is None else steps
+        for i in range(nb):
+            b = perm[i * bs:(i + 1) * bs] if steps is None else perm[i * min(bs, n):(i + 1) * min(bs, n)]
             if sw is None:
                 loss = task_loss(net, th, (X[b], y[b], s[b]))
             else:
@@ -264,6 +268,60 @@ def fl_train(net, clients, union, a, mode="fedavg", par=None, log=None, tag="", 
         if cb is not None: cb(r + 1, th)
     if mode == "fedfb":
         print(f"  fedfb alpha {par}: final lambda {lam_fb:.4f} (init {n11 / n_:.4f}, max {n1 / n_:.4f})", flush=True)
+    return th
+
+
+def fedft(net, th0, clients, union, lam, a, mode, log=None, variant="", steps=10, lr=1e-3, rounds=300, ckpts=(80, 150, 230, 300)):
+    """Review 10: post-hoc federated fine-tuning from theta* with FedAvg-style LOCAL steps (Adam, `steps` minibatches per round,
+    aggregation weights n_i/N), objective task loss + lam U^2.
+    mode "loc":  client i penalizes its own local soft gap U_i^2 (clients missing a group use the task loss only), i.e., the local
+                 penalty of Table 2 run post hoc.
+    mode "glob": client i uses its share of the POOLED gap gradient. The server broadcasts U_t (one secure sum of the per-cell prediction
+                 sums), and client i minimizes L_i + (N/n_i) 2 lam U_t (S^i_11/N_11 - S^i_01/N_01), whose n_i/N-weighted gradient at
+                 theta_t equals grad(L + lam U^2). Messages: the model (+ 2 scalars), i.e., Fed-BCD's estimator with local steps.
+    Checkpoints are certified like the penalty rule (exact full sum of the guard loss, kept iff <= 1.3 L* in main_table)."""
+    gen = torch.Generator(device=DEV).manual_seed(a.seed + 11)
+    N11 = sum(int(((c["fd"][2] == 1) & (c["fd"][1] == 1)).sum()) for c in clients)
+    N01 = sum(int(((c["fd"][2] == 0) & (c["fd"][1] == 1)).sum()) for c in clients)
+    nk = np.array([len(c["tr"][1]) for c in clients], dtype=np.float64); NG = nk.sum(); w0 = nk / NG
+
+    def glob(th):   # exact full secure sums: pooled soft gap, guard loss (incl. weight decay), guard accuracy
+        S11 = S01 = LG = AC = 0.0
+        for c in clients:
+            Xf_, yf_, sf_ = c["fd"]
+            p = torch.sigmoid(net.logits(th, Xf_)); S11 += float(p[(sf_ == 1) & (yf_ == 1)].sum()); S01 += float(p[(sf_ == 0) & (yf_ == 1)].sum())
+            Xt, yt, _ = c["tr"]
+            if len(yt):
+                zt = net.logits(th, Xt); LG += float(F.binary_cross_entropy_with_logits(zt, yt.float(), reduction="sum"))
+                AC += float(((zt > 0).float() == yt.float()).sum())
+        return S11 / N11 - S01 / N01, LG / NG + 0.5 * REG["wd"] * float(th @ th), AC / NG
+
+    with torch.no_grad():
+        U_star, L_star, A_star = glob(th0)
+    th = th0.clone(); recs = []; U_t = U_star
+    for t in range(1, rounds + 1):
+        thetas = []
+        for i, c in enumerate(clients):
+            Xf_, yf_, sf_ = c["fd"]; f1, f0 = (sf_ == 1) & (yf_ == 1), (sf_ == 0) & (yf_ == 1)
+            extra = None
+            if mode == "loc":
+                if f1.any() and f0.any():
+                    extra = lambda t_, D=c["fd"]: lam * soft_eod(net, t_, D) ** 2
+            elif f1.any() or f0.any():
+                coef = (NG / nk[i]) * 2 * lam * U_t
+                def extra(t_, X=Xf_, f1=f1, f0=f0, coef=coef):
+                    p_ = torch.sigmoid(net.logits(t_, X)); return coef * (p_[f1].sum() / N11 - p_[f0].sum() / N01)
+            thetas.append(local_train(net, th, c["tr"], 1, lr, a.bs, gen, extra, None, steps=steps))
+        th = sum(float(wi) * t_ for wi, t_ in zip(w0, thetas))
+        with torch.no_grad():
+            if mode == "glob" or t in ckpts:
+                U_t, L_c, A_c = glob(th)
+        if t in ckpts:
+            recs.append({"method": variant, "round": t, "U_fd": U_t, "L": L_c, "L_cert": L_c, "U_cert": U_t, "L_star": L_star,
+                         "A_cert": A_c, "A_star": A_star, "sel": metrics(net, th, union["sel"]), "test": metrics(net, th, union["te"])})
+    if log:
+        with open(log, "a") as fh:
+            for r_ in recs: fh.write(json.dumps(r_) + "\n")
     return th
 
 
@@ -397,6 +455,8 @@ def main():
     ap.add_argument("--tag", default=None)
     ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
     ap.add_argument("--save-theta-at", type=int, default=0, help="review 7: baselines save their parameters at this round -> theta_start.pt (Fed-BCD from FedFB)")
+    ap.add_argument("--ft-steps", type=int, default=10, help="review 10: local Adam steps per round of ftloc/ftglob")
+    ap.add_argument("--ft-lr", type=float, default=1e-3, help="review 10: local Adam step of ftloc/ftglob")
     ap.add_argument("--save-ckpts", action="store_true", help="Fed-BCD: save the parameters of every logged checkpoint (hybrid baseline)")
     a = ap.parse_args()
     REG["wd"] = a.wd
@@ -455,6 +515,9 @@ def main():
         elif base in ("fedsplit", "feddual", "feddualacc"):   # W2 follow-up optimizers (full participation; parts[2] = rho)
             mode = {"fedsplit": "split", "feddual": "dual", "feddualacc": "dualacc"}[base]
             fedbcd(net, th_star, clients, union, par, a, log=log, variant=meth, mode=mode, rho=float(parts[2]) if len(parts) > 2 else 1.0)
+            rec = None
+        elif base in ("ftloc", "ftglob"):   # review 10: post-hoc federated fine-tuning with local steps (local or pooled gap)
+            fedft(net, th_star, clients, union, par, a, base[2:], log=log, variant=meth, steps=a.ft_steps, lr=a.ft_lr, rounds=a.rounds2)
             rec = None
         elif base == "fedhardt":
             from .acs_baselines import expected_metrics
