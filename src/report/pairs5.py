@@ -36,3 +36,29 @@ for tag, sets, seeds in (("3 seeds", [p for p, _ in SETS], (0, 1, 2)), ("5 seeds
         for p in sets:
             r = R[p]; print("  ", p, {k: [round(x[0], 3) for x in r[k]] for k in ("fedavg", "pen", "fedfb", "locreg", "ftloc") if k in r})
 json.dump(out, open(RES / "pairs5.json", "w"), indent=1)
+
+# supplement table (out/tab_seeds5.tex): 5-seed mean test |EOD| per setting, baselines at the better budget, seeds where the penalty rule is ahead
+from .fed_report import ROOT
+NAMES = {"income": "ACSIncome", "pubcov": "ACSPubCov", "adult_a0.5": "Adult", "celeba_attr": "CelebA", "bios_surgeon": "Bios"}
+R5 = {p: setting(p, (0, 1, 2, 3, 4)) for p in NAMES}
+g = lambda x: f"{x:.3f}".lstrip("0")
+L = ["\\begin{tabular}{@{}lcc" + "c" * 4 + "@{}}", "\\toprule",
+     "Setting & FedAvg & penalty rule & FedFB & local penalty & post hoc & from FedFB\\\\", "\\midrule"]
+CP = json.load(open(RES / "compose5.json")) if (RES / "compose5.json").exists() else {}
+for p, nm in NAMES.items():
+    r = R5[p]; a = np.array([x[0] for x in r["pen"]]); row = [nm, g(np.mean([x[0] for x in r["fedavg"]])), g(a.mean())]
+    for k in ("fedfb", "locreg", "ftloc"):
+        kk = k + "340" if k + "340" in r and len(r[k + "340"]) == 5 and np.mean([x[0] for x in r[k + "340"]]) < np.mean([x[0] for x in r[k]]) else k
+        b = np.array([x[0] for x in r[kk]])
+        row.append(f"{g(b.mean())}{'$^{340}$' if kk.endswith('340') else ''} ({int((a < b).sum())}/5)")
+    if p in CP:   # Fed-BCD started from the FedFB model of this row (src/report/compose5.py): its gap, and seeds where it is below FedFB's
+        rs = CP[p]["rows"]; row.append(f"{g(np.mean([x['comp'] for x in rs]))} ({sum(x['comp'] < x['fedfb'] for x in rs)}/5)")
+    else: row.append("--")
+    L.append(" & ".join(row) + "\\\\")
+L.append("\\midrule")
+L.append("Wilcoxon $p$ (25 pairs) & & & " + " & ".join(f"{out['5 seeds'][k]['p']:.3f}".lstrip("0") + f" ({out['5 seeds'][k]['pen_smaller']}/25)"
+                                                     for k in ("fedfb", "locreg", "ftloc"))
+         + (" & " + f"{CP['p_zsplit']:.3f}".lstrip("0") + f" ({CP['vs FedFB']['smaller']}/25)" if "p_zsplit" in CP else " & --") + "\\\\")
+L += ["\\bottomrule", "\\end{tabular}"]
+open(ROOT / "out" / "tab_seeds5.tex", "w").write("\n".join(L) + "\n")
+print("\n".join(L))
