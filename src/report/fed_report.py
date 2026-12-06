@@ -77,8 +77,9 @@ def with_w3(recs, prefix, s):
         for l in open(f):
             r = json.loads(l)
             if r["method"].startswith("fedfb:"): recs[r["method"]].append(r)
-    for suf in ("_pen", "_w3"):   # penalty rule of Fed-BCD (tabular: <tag>_pen, Bios-LoRA: <tag>_w3)
-        f = RES / f"{prefix}_s{s}{suf}" / "log.jsonl"
+    fs = [RES / f"{prefix}_s{s}{suf}" / "log.jsonl" for suf in ("_pen", "_w3")]   # penalty rule (tabular: <tag>_pen, Bios-LoRA: <tag>_w3)
+    fs += sorted(RES.glob(f"{prefix}_s{s}_pen_*/log.jsonl"))   # seeds 3-4 (scripts/run_seeds34.sh): one directory per lambda
+    for f in fs:
         if f.exists():
             for l in open(f):
                 r = json.loads(l)
