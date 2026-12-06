@@ -27,11 +27,7 @@ SETS = {"income": dict(task="income"), "pubcov": dict(task="pubcov"), "adult_a0.
         "adult_a5": dict(task="adult", alpha=5.0), "celeba_attr": dict(task="celeba", K=100, target="Attractive"),
         "bios_surgeon": dict(task="bios", K=50, target="surgeon")}
 EPS = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3)
-ap = argparse.ArgumentParser(); ap.add_argument("--only", default=None); ap.add_argument("--wd", type=float, default=1e-3)
-ap.add_argument("--achieved-only", action="store_true", help="recompute only the achieved fractions from the logs (q cached)")
-o = ap.parse_args(); REG["wd"] = o.wd
-out_f = RES / "cap_corr.json"
-out = json.load(open(out_f)) if out_f.exists() else {}
+o = argparse.Namespace(wd=1e-3)   # replaced by the command-line arguments when run as a script (src/capacity/conv_start.py imports capacity)
 
 
 def capacity(net, th, union, chunk=100_000):
@@ -75,53 +71,64 @@ def capacity(net, th, union, chunk=100_000):
             "a": float(gl.double() @ xl), "b": float(g @ xl)}
 
 
-for p, kw in SETS.items():
-    if o.only and p != o.only: continue
-    task = kw["task"]; ex = {k: v for k, v in kw.items() if k != "task"}
-    for s in (0, 1, 2):
-        key = f"{p}_s{s}"
-        if key in out and "a" in out[key] and not o.achieved_only: continue
-        if key in out and o.achieved_only:
-            c = {k: v for k, v in out[key].items() if k not in ("pred", "pred_raw", "ach", "pred_ns", "pred_ns_raw")}
-        else:
-            states, clients, union = load_fed(task, s, **ex)
-            net = MLP(union["tr"][0].shape[1], (32, 32))
-            th = torch.load(RES / key / "theta_fedavg.pt", weights_only=True).to(union["tr"][0].device)
-            c = capacity(net, th, union)
-        R = load_seed(p, s); ach = {}
-        f_ = RES / f"{key}_smalleps" / "log.jsonl"   # eps .001 / .003 runs (scripts/run_smalleps.sh)
-        if f_.exists():
-            for l in open(f_):
-                r = json.loads(l)
-                if r["method"].startswith("fedbcd:"): R[r["method"]].append(r)
-        for e in EPS:
-            m = f"fedbcd:{e:g}"
-            if not R.get(m): continue
-            cert = [r for r in R.get(m, []) if r.get("L_cert", r["L"]) <= (1 + e) * r["L_star"]]
-            best = min([abs(r["U_cert"]) for r in cert if "U_cert" in r] or [abs(c["U_star"])])
-            ach[str(e)] = max(0.0, (abs(c["U_star"]) - best) / abs(c["U_star"]))
-            c[f"L_star_log_{e:g}"] = R[m][0]["L_star"] if R.get(m) else None
-        c["pred"] = {str(e): min(1.0, math.sqrt(2 * e * c["L_star"] * c["q"]) / abs(c["U_star"])) for e in EPS if str(e) in ach}
-        c["pred_raw"] = {str(e): math.sqrt(2 * e * c["L_star"] * c["q"]) / abs(c["U_star"]) for e in EPS if str(e) in ach}
-        sg = math.copysign(1.0, c["U_star"])   # reduce |U|: largest -sg * g.d over the shifted ellipsoid
-        c["pred_ns_raw"] = {str(e): (math.sqrt(2 * (e * c["L_star"] + c["a"] / 2) * c["q"]) + sg * c["b"]) / abs(c["U_star"]) for e in EPS if str(e) in ach}
-        c["pred_ns"] = {e: min(1.0, max(0.0, v)) for e, v in c["pred_ns_raw"].items()}
-        c["ach"] = ach
-        out[key] = c; json.dump(out, open(out_f, "w"), indent=1)
-        print(key, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in c.items() if k not in ("pred", "pred_raw", "ach", "pred_ns", "pred_ns_raw")},
-              "pred_ns", {k: round(v, 3) for k, v in c["pred_ns_raw"].items()},
-              "pred", {k: round(v, 3) for k, v in c["pred_raw"].items()}, "ach", {k: round(v, 3) for k, v in ach.items()}, flush=True)
+def main():
+    global o
+    ap = argparse.ArgumentParser(); ap.add_argument("--only", default=None); ap.add_argument("--wd", type=float, default=1e-3)
+    ap.add_argument("--achieved-only", action="store_true", help="recompute only the achieved fractions from the logs (q cached)")
+    o = ap.parse_args(); REG["wd"] = o.wd
+    out_f = RES / "cap_corr.json"
+    out = json.load(open(out_f)) if out_f.exists() else {}
+    for p, kw in SETS.items():
+        if o.only and p != o.only: continue
+        task = kw["task"]; ex = {k: v for k, v in kw.items() if k != "task"}
+        for s in (0, 1, 2):
+            key = f"{p}_s{s}"
+            if key in out and "a" in out[key] and not o.achieved_only: continue
+            if key in out and o.achieved_only:
+                c = {k: v for k, v in out[key].items() if k not in ("pred", "pred_raw", "ach", "pred_ns", "pred_ns_raw")}
+            else:
+                states, clients, union = load_fed(task, s, **ex)
+                net = MLP(union["tr"][0].shape[1], (32, 32))
+                th = torch.load(RES / key / "theta_fedavg.pt", weights_only=True).to(union["tr"][0].device)
+                c = capacity(net, th, union)
+            R = load_seed(p, s); ach = {}
+            f_ = RES / f"{key}_smalleps" / "log.jsonl"   # eps .001 / .003 runs (scripts/run_smalleps.sh)
+            if f_.exists():
+                for l in open(f_):
+                    r = json.loads(l)
+                    if r["method"].startswith("fedbcd:"): R[r["method"]].append(r)
+            for e in EPS:
+                m = f"fedbcd:{e:g}"
+                if not R.get(m): continue
+                cert = [r for r in R.get(m, []) if r.get("L_cert", r["L"]) <= (1 + e) * r["L_star"]]
+                best = min([abs(r["U_cert"]) for r in cert if "U_cert" in r] or [abs(c["U_star"])])
+                ach[str(e)] = max(0.0, (abs(c["U_star"]) - best) / abs(c["U_star"]))
+                c[f"L_star_log_{e:g}"] = R[m][0]["L_star"] if R.get(m) else None
+            c["pred"] = {str(e): min(1.0, math.sqrt(2 * e * c["L_star"] * c["q"]) / abs(c["U_star"])) for e in EPS if str(e) in ach}
+            c["pred_raw"] = {str(e): math.sqrt(2 * e * c["L_star"] * c["q"]) / abs(c["U_star"]) for e in EPS if str(e) in ach}
+            sg = math.copysign(1.0, c["U_star"])   # reduce |U|: largest -sg * g.d over the shifted ellipsoid
+            c["pred_ns_raw"] = {str(e): (math.sqrt(2 * (e * c["L_star"] + c["a"] / 2) * c["q"]) + sg * c["b"]) / abs(c["U_star"]) for e in EPS if str(e) in ach}
+            c["pred_ns"] = {e: min(1.0, max(0.0, v)) for e, v in c["pred_ns_raw"].items()}
+            c["ach"] = ach
+            out[key] = c; json.dump(out, open(out_f, "w"), indent=1)
+            print(key, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in c.items() if k not in ("pred", "pred_raw", "ach", "pred_ns", "pred_ns_raw")},
+                  "pred_ns", {k: round(v, 3) for k, v in c["pred_ns_raw"].items()},
+                  "pred", {k: round(v, 3) for k, v in c["pred_raw"].items()}, "ach", {k: round(v, 3) for k, v in ach.items()}, flush=True)
 
-pts = [(k, e, v["pred"][e], v["pred_raw"][e], v["ach"][e], v.get("pred_ns", {}).get(e)) for k, v in out.items() for e in v["pred"]]
-if len(pts) > 5:
-    P, Pr, A = np.array([x[2] for x in pts]), np.array([x[3] for x in pts]), np.array([x[4] for x in pts])
-    print(f"all {len(pts)} points: Spearman(pred, ach) {spearmanr(P, A)[0]:+.3f}  Pearson {pearsonr(P, A)[0]:+.3f}  "
-          f"Spearman(raw pred, ach) {spearmanr(Pr, A)[0]:+.3f}")
-    ns = [(x[5], x[4], x[2]) for x in pts if x[5] is not None]
-    if ns:
-        N_, A_, P_ = map(np.array, zip(*ns))
-        print(f"non-stationary model, {len(ns)} points: Spearman {spearmanr(N_, A_)[0]:+.3f}  Pearson {pearsonr(N_, A_)[0]:+.3f}  "
-              f"mean |pred-ach| {np.mean(np.abs(N_ - A_)):.3f} (stationary {np.mean(np.abs(P_ - A_)):.3f})")
-    for e in map(str, EPS):
-        sub = [(x[2], x[4]) for x in pts if x[1] == e]
-        if len(sub) > 4: print(f"  eps {e}: n={len(sub)} Spearman {spearmanr(*zip(*sub))[0]:+.3f}  mean pred {np.mean([a for a, _ in sub]):.3f} mean ach {np.mean([b for _, b in sub]):.3f}")
+    pts = [(k, e, v["pred"][e], v["pred_raw"][e], v["ach"][e], v.get("pred_ns", {}).get(e)) for k, v in out.items() for e in v["pred"]]
+    if len(pts) > 5:
+        P, Pr, A = np.array([x[2] for x in pts]), np.array([x[3] for x in pts]), np.array([x[4] for x in pts])
+        print(f"all {len(pts)} points: Spearman(pred, ach) {spearmanr(P, A)[0]:+.3f}  Pearson {pearsonr(P, A)[0]:+.3f}  "
+              f"Spearman(raw pred, ach) {spearmanr(Pr, A)[0]:+.3f}")
+        ns = [(x[5], x[4], x[2]) for x in pts if x[5] is not None]
+        if ns:
+            N_, A_, P_ = map(np.array, zip(*ns))
+            print(f"non-stationary model, {len(ns)} points: Spearman {spearmanr(N_, A_)[0]:+.3f}  Pearson {pearsonr(N_, A_)[0]:+.3f}  "
+                  f"mean |pred-ach| {np.mean(np.abs(N_ - A_)):.3f} (stationary {np.mean(np.abs(P_ - A_)):.3f})")
+        for e in map(str, EPS):
+            sub = [(x[2], x[4]) for x in pts if x[1] == e]
+            if len(sub) > 4: print(f"  eps {e}: n={len(sub)} Spearman {spearmanr(*zip(*sub))[0]:+.3f}  mean pred {np.mean([a for a, _ in sub]):.3f} mean ach {np.mean([b for _, b in sub]):.3f}")
+
+
+if __name__ == "__main__":
+    main()
