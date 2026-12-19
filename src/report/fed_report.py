@@ -1,4 +1,4 @@
-"""Federated results -> out/tab_fed.tex and out/fig_fed.pdf.
+"""Federated results -> out/tab_fed_unrestricted.tex (unrestricted selection, superseded by src.report.main_table for Table 3) and out/fig_fed.pdf.
 
 Model selection is the same for every method family and uses only the selection split: among all candidates of the family
 (hyperparameters; for Fed-BCD also eps and every logged checkpoint; FedAvg itself is always a candidate), keep those whose
@@ -189,7 +189,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--delta", type=float, default=0.01)
     o = ap.parse_args()
-    rows = table(o.delta, ROOT / "out" / "tab_fed.tex")
+    rows = table(o.delta, ROOT / "out" / "tab_fed_unrestricted.tex")
     for k, v in rows.items(): print(f"{k[0]:12s} {k[1]:10s} acc {v[0]:.4f} |EOD| {v[1]:.3f}")
     figure(ROOT / "out" / "fig_fed.pdf")
 
