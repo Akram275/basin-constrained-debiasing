@@ -83,7 +83,6 @@ Run from the repository root. Each command writes to `out/` and/or prints the nu
 | Table 4 (equalized odds, joint price) | `python -m src.report.cap_multi_table` |
 | Table 5 (rank correlation of price predictors) | `python -m src.report.price_ordering` |
 | Figure 4 (predicted price vs needed slack) | `python scripts/figures/fig_basin_price.py` |
-| Table 6 (self- vs oracle-report reweighting) | `python -m src.report.selfrep_table` |
 
 Supplement:
 
@@ -103,6 +102,7 @@ Supplement:
 | Adult, Dirichlet(5) | `python -m src.report.main_table` (writes `out/tab_fed_dir5.tex`) |
 | Unrestricted selection | `python -m src.report.w3_table && python -m src.report.w3_tex` |
 | Fairness–accuracy trade-off figure | `python -m src.report.fed_report` |
+| Self- vs oracle-report reweighting (FADE, Bios-LoRA) | `python -m src.report.selfrep_table` |
 
 `main_table` writes `results/fed_acs/main_table.json`, and several supplement tables read it, so run it
 first.
