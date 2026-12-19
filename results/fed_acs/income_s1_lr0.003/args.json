@@ -1,0 +1,18 @@
+{
+ "task": "income",
+ "clients": null,
+ "alpha": 0.5,
+ "target": null,
+ "seed": 1,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "eval_every": 10,
+ "methods": "fedbcd:0.01,fedbcd:0.03,fedbcd:0.1,fedbcd:0.3",
+ "tag": "income_s1_lr0.003"
+}

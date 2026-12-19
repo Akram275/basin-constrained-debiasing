@@ -1,0 +1,18 @@
+{
+ "task": "adult",
+ "clients": null,
+ "alpha": 5.0,
+ "target": null,
+ "seed": 0,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 600,
+ "lr2": 0.001,
+ "eval_every": 100,
+ "methods": "fedbcd:0.01,fedbcd:0.03,fedbcd:0.1,fedbcd:0.3,fedbcd:0.03:10,fedbcd:0.1:10,fedhardt:0.005,fedhardt:0.01,fedhardt:0.02,fedhardt:0.05,fairfed:0.1,fairfed:0.5,fairfed:1,fairfedrw:0.5,fairfedrw:1,fade:0.01,fade:0.1,fadeorc:0.01,fadeorc:0.1,locreg:1,locreg:10,locreg:100",
+ "tag": "adult_a5_s0"
+}

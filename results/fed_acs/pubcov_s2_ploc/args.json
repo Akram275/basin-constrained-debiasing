@@ -1,0 +1,22 @@
+{
+ "task": "pubcov",
+ "clients": null,
+ "alpha": 0.5,
+ "target": null,
+ "seed": 2,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 10,
+ "methods": "fedpenloc:1,fedpenloc:3,fedpenloc:10,fedpenloc:30,fedpenloc:100,fedpenloc:300",
+ "tag": "pubcov_s2_ploc",
+ "ckpt_every": 0,
+ "save_ckpts": false
+}

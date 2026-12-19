@@ -1,0 +1,18 @@
+{
+ "task": "celeba",
+ "clients": 100,
+ "alpha": 0.5,
+ "target": "Attractive",
+ "seed": 2,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "eval_every": 10,
+ "methods": "fedbcd:0.01,fedbcd:0.03,fedbcd:0.1,fedbcd:0.3",
+ "tag": "celeba_attr_s2_lr0.003"
+}

@@ -1,0 +1,16 @@
+{
+ "seed": 1,
+ "alpha": 0.3,
+ "clients": 10,
+ "rounds": 20,
+ "local_epochs": 1,
+ "lr": 0.0005,
+ "bs": 32,
+ "rounds2": 150,
+ "lr2": 0.0001,
+ "bs2": 128,
+ "n_guard": 500,
+ "eval_every": 10,
+ "methods": "fedpen:1,fedpen:10,fedpen:100,fedfair:0.001:0.05,fedfair:0.01:0.05,fedfair:0.1:0.05,fedfairsgd:0.01",
+ "tag": "lora_bios_s1_w3"
+}

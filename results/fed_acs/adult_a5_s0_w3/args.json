@@ -1,0 +1,21 @@
+{
+ "task": "adult",
+ "clients": null,
+ "alpha": 5.0,
+ "target": null,
+ "seed": 0,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 10,
+ "methods": "fedfb:0.0003,fedfb:0.001,fedfb:0.003,fedfb:0.01,fedfb:0.03,fedfb:0.1,fedfair:0.001:0.05,fedfair:0.01:0.05,fedfair:0.1:0.05,fedfair:0.2:0.05,fedfair:0.001:0.2,fedfair:0.01:0.2,fedfair:0.1:0.2,fedfair:0.2:0.2,fedfairsgd:0.001,fedfairsgd:0.01,fedfairsgd:0.1,fedfairsgd:0.2",
+ "tag": "adult_a5_s0_w3",
+ "save_ckpts": false
+}

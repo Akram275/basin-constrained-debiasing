@@ -1,0 +1,23 @@
+{
+ "task": "celeba",
+ "clients": 100,
+ "alpha": 0.5,
+ "target": "Attractive",
+ "seed": 2,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 600,
+ "lr2": 0.001,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 100,
+ "methods": "fedfb:0.003",
+ "tag": "celeba_attr_s2_cstfb40",
+ "ckpt_every": 10,
+ "save_theta_at": 40,
+ "save_ckpts": false
+}

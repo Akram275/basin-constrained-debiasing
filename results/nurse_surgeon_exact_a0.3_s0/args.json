@@ -1,0 +1,17 @@
+{
+ "agg": "exact",
+ "alpha": 0.3,
+ "seed": 0,
+ "clients": 10,
+ "rounds": 20,
+ "local_epochs": 1,
+ "lr": 0.0005,
+ "bs": 32,
+ "rank": 8,
+ "lora_alpha": 16.0,
+ "probes": 3,
+ "local_eval_max": 1000,
+ "val_max": 0,
+ "task": "nurse_surgeon",
+ "out": null
+}

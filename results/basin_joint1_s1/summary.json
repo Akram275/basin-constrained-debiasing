@@ -1,0 +1,24 @@
+{
+ "args": {
+  "seed": 1,
+  "p1": "erm",
+  "joint": 1.0,
+  "variants": "erm_cont,fair_free,fair_proj:0.1,fair_proj:0.25,fair_proj:0.5,fair_proj_train:0.25",
+  "r": 8,
+  "epochs": 3,
+  "lr": 0.0005,
+  "lr2": 0.0001,
+  "bs": 32,
+  "fair_bs": 32,
+  "fair_frac": 0.15,
+  "rho": 0.05,
+  "k2": 600,
+  "eps": 0.25,
+  "eval_every": 50,
+  "joint_eval": 400,
+  "no_sharpness": false,
+  "eig_iters": 12,
+  "tag": null
+ },
+ "minutes": 8.678481960296631
+}

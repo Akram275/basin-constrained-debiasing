@@ -1,0 +1,17 @@
+{
+ "seed": 0,
+ "alpha": 0.3,
+ "clients": 10,
+ "rounds": 20,
+ "local_epochs": 1,
+ "lr": 0.0005,
+ "bs": 32,
+ "rounds2": 150,
+ "lr2": 0.0001,
+ "bs2": 128,
+ "n_guard": 500,
+ "eval_every": 10,
+ "methods": "fedpenloc:1,fedpenloc:10,fedpenloc:100",
+ "tag": "lora_bios_s0_ploc",
+ "ckpt_every": 0
+}

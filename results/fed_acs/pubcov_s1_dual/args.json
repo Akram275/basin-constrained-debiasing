@@ -1,0 +1,21 @@
+{
+ "task": "pubcov",
+ "clients": null,
+ "alpha": 0.5,
+ "target": null,
+ "seed": 1,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 10,
+ "methods": "fedsplit:0.01,fedsplit:0.03,fedsplit:0.1,fedsplit:0.3,feddual:0.01:1,feddual:0.03:1,feddual:0.1:1,feddual:0.3:1,feddual:0.01:10,feddual:0.03:10,feddual:0.1:10,feddual:0.3:10,feddualacc:0.005:10,feddualacc:0.01:10,feddualacc:0.02:10,feddualacc:0.005:100,feddualacc:0.01:100,feddualacc:0.02:100",
+ "tag": "pubcov_s1_dual",
+ "save_ckpts": false
+}

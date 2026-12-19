@@ -1,0 +1,22 @@
+{
+ "task": "bios",
+ "clients": 50,
+ "alpha": 0.5,
+ "target": "surgeon",
+ "seed": 1,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 340,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 600,
+ "lr2": 0.001,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 100,
+ "methods": "fedavg:0",
+ "tag": "bios_surgeon_s1_long_fedavg_0",
+ "ckpt_every": 10,
+ "save_ckpts": false
+}

@@ -1,0 +1,18 @@
+{
+ "seed": 2,
+ "alpha": 0.3,
+ "clients": 10,
+ "rounds": 20,
+ "local_epochs": 1,
+ "lr": 0.0005,
+ "bs": 32,
+ "rounds2": 150,
+ "lr2": 0.0003,
+ "bs2": 128,
+ "n_guard": 500,
+ "eval_every": 10,
+ "methods": "fedfb:0.03",
+ "tag": "lora_bios_s2_cstfb40",
+ "save_theta_at": 10,
+ "ckpt_every": 10
+}

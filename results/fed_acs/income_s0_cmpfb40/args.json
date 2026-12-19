@@ -1,0 +1,23 @@
+{
+ "task": "income",
+ "clients": null,
+ "alpha": 0.5,
+ "target": null,
+ "seed": 0,
+ "hidden": "32,32",
+ "wd": 0.001,
+ "rounds": 40,
+ "local_epochs": 1,
+ "lr": 0.003,
+ "bs": 256,
+ "rounds2": 300,
+ "lr2": 0.003,
+ "beta1": 0.9,
+ "lr2_sched": "const",
+ "eval_every": 10,
+ "methods": "fedpen:1,fedpen:3,fedpen:10,fedpen:30,fedpen:100,fedpen:300",
+ "tag": "income_s0_cmpfb40",
+ "ckpt_every": 0,
+ "save_theta_at": 0,
+ "save_ckpts": false
+}
