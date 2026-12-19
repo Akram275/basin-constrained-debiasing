@@ -91,12 +91,12 @@ def setting(p, seeds=(0, 1, 2)):
         try: R = with_w3(load_seed(p, s), p, s)
         except (FileNotFoundError, IndexError): print(f"  {p} seed {s}: incomplete logs, skipped"); continue
         src = {"R": R, "ploc": logs(p, s, ("_ploc",)), "w3": logs(p, s, ("_w3",)), "bck": logs(p, s, ("_bckA", "_bckB", "_bck")), "lft": logs(p, s, ("_lft",)), "long": logs_glob(p, s), "ft": logs_glob(p, s, "ft")}
-        base = R["fedavg"][0]; rows["fedavg"].append((abs(base["test"]["EOD"]), base["test"]["acc"], "fedavg"))
+        base = R["fedavg"][0]; rows["fedavg"].append((abs(base["test"]["EOD"]), base["test"]["acc"], "fedavg", abs(base["sel"]["EOD"])))
         for k, (_, _, _, _, so, mp, cert, rounds) in FAMS.items():
             if so == "cmp":   # penalty rule started from the FedFB model of this table (src/report/compose_table.py, run after this script)
                 cf = RES / "compose.json"
                 cm = json.load(open(cf)).get(f"{p}/fb40") if cf.exists() else None
-                if cm and s < len(cm): rows[k].append((cm[s]["comp"], cm[s]["comp_acc"], cm[s]["pick"]))
+                if cm and s < len(cm): rows[k].append((cm[s]["comp"], cm[s]["comp_acc"], cm[s]["pick"], None))
                 continue
             c = [r for m, rs in src[so].items() if mp(m) for r in rs]
             if rounds is not None:
@@ -106,8 +106,16 @@ def setting(p, seeds=(0, 1, 2)):
                 c = [r for r in c if r.get("round", -1) > 0 and cert(r["method"], r)]
             if not c: continue
             q = pick(base, c)
-            rows[k].append((abs(q["test"]["EOD"]), q["test"]["acc"], f"{q.get('method', 'fedavg')}@{q.get('round', -1)}"))
+            rows[k].append((abs(q["test"]["EOD"]), q["test"]["acc"], f"{q.get('method', 'fedavg')}@{q.get('round', -1)}", abs(q["sel"]["EOD"])))
     return rows
+
+
+def better_budget(r, k, n):
+    """Key of the better training budget of baseline k (k or k+"340") by mean SELECTION-split |EOD| over n seeds, never by test.
+    rows[k][i] = (test |EOD|, test acc, pick, selection |EOD|) as built by setting()."""
+    k2 = k + "340"
+    if k2 not in r or len(r[k2]) != n or len(r.get(k, [])) != n: return k
+    return k2 if np.mean([x[3] for x in r[k2]]) < np.mean([x[3] for x in r[k]]) else k
 
 
 def cells(rows, keys):

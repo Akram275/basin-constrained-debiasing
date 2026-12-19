@@ -1,5 +1,5 @@
 """Review 12, W3: Fed-BCD started from FedFB vs FedFB over 5 seeds (seeds 3-4 from scripts/run_compose34.sh), five frozen-encoder settings.
-FedFB is taken at the better of its budgets by 5-seed mean test gap (as src/report/pairs5.py), and the composition starts from that FedFB model.
+FedFB is taken at the better of its budgets by 5-seed mean selection-split gap (main_table.better_budget, as src/report/pairs5.py), and the composition starts from that FedFB model.
 Composition = the paper's selection rule over {start, certified penalty-rule checkpoints (rounds 80,150,230,300, L_cert <= 1.3 L*(start))},
 within one accuracy point of FedAvg (as src/report/compose_table.py). Prints per-setting means and wins, paired Wilcoxon over 25 pairs (composed
 vs FedFB, and composed vs Fed-BCD from FedAvg). Writes results/fed_acs/compose5.json.  Usage: python -m src.report.compose5
@@ -10,17 +10,17 @@ import numpy as np
 from scipy.stats import wilcoxon
 
 from .fed_report import RES, load_seed
-from .main_table import pick, setting
+from .main_table import better_budget, pick, setting
 
 SETS = ["income", "pubcov", "adult_a0.5", "celeba_attr", "bios_surgeon"]
 SEEDS = (0, 1, 2, 3, 4)
 out, A, B, C = {}, [], [], []
 for p in SETS:
     r = setting(p, SEEDS)
-    v, key = ("fb340", "fedfb340") if np.mean([x[0] for x in r["fedfb340"]]) < np.mean([x[0] for x in r["fedfb"]]) else ("fb40", "fedfb")
+    key = better_budget(r, "fedfb", len(SEEDS)); v = "fb340" if key == "fedfb340" else "fb40"
     rows = []
     for s in SEEDS:
-        gap, acc, pk = r[key][s]; meth, rnd = pk.split("@")
+        gap, acc, pk = r[key][s][:3]; meth, rnd = pk.split("@")
         if meth == "fedavg":
             rows.append(dict(fedfb=gap, comp=r["pen"][s][0], pen=r["pen"][s][0], pick="(start = FedAvg)")); continue
         fa, fb = RES / f"{p}_s{s}_cst{v}" / "log.jsonl", RES / f"{p}_s{s}_cmp{v}" / "log.jsonl"

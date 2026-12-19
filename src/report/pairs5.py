@@ -1,7 +1,7 @@
 """Review 11, W4: paired tests of the penalty rule against FedFB, the local penalty and the post-hoc local penalty.
 3 seeds (Table 2, all six settings) and 5 seeds (seeds 3-4 from scripts/run_seeds34.sh, five frozen-encoder settings, no Bios-LoRA).
-FedFB and the local penalty are taken at the better of their two training budgets (40 or 340 rounds, by mean test gap, which favours them),
-as in the ranking of the paper. A setting counts only if both methods have a selected model on every seed. Writes results/fed_acs/pairs5.json.
+FedFB and the local penalty are taken at the better of their two training budgets (40 or 340 rounds), chosen by the mean gap on the
+selection split (main_table.better_budget), as in the ranking of the paper. A setting counts only if both methods have a selected model on every seed. Writes results/fed_acs/pairs5.json.
 Usage: python -m src.report.pairs5
 """
 import json
@@ -10,7 +10,7 @@ import numpy as np
 from scipy.stats import wilcoxon
 
 from .fed_report import RES
-from .main_table import SETS, setting
+from .main_table import SETS, better_budget, setting
 
 OTHERS = {"fedfair": "FedFair", "fedfb": "FedFB", "locreg": "local penalty", "ftloc": "post-hoc local penalty"}
 out = {}
@@ -22,8 +22,7 @@ for tag, sets, seeds in (("3 seeds", [p for p, _ in SETS], (0, 1, 2)), ("5 seeds
         for p in sets:
             r = R[p]
             if "pen" not in r or k not in r: continue
-            kk, k2 = k, k + "340"
-            if k2 in r and len(r[k2]) == len(seeds) and np.mean([x[0] for x in r[k2]]) < np.mean([x[0] for x in r[k]]): kk = k2
+            kk = better_budget(r, k, len(seeds))
             if len(r["pen"]) != len(seeds) or len(r[kk]) != len(seeds): print("  skip", tag, p, kk, len(r.get("pen", [])), len(r[kk])); continue
             a += [x[0] for x in r["pen"]]; b += [x[0] for x in r[kk]]
             if tag == "5 seeds": print("  ", p, k, "->", kk)
@@ -48,7 +47,7 @@ CP = json.load(open(RES / "compose5.json")) if (RES / "compose5.json").exists() 
 for p, nm in NAMES.items():
     r = R5[p]; a = np.array([x[0] for x in r["pen"]]); row = [nm, g(np.mean([x[0] for x in r["fedavg"]])), g(a.mean())]
     for k in ("fedfb", "locreg", "ftloc"):
-        kk = k + "340" if k + "340" in r and len(r[k + "340"]) == 5 and np.mean([x[0] for x in r[k + "340"]]) < np.mean([x[0] for x in r[k]]) else k
+        kk = better_budget(r, k, 5)
         b = np.array([x[0] for x in r[kk]])
         row.append(f"{g(b.mean())}{'$^{340}$' if kk.endswith('340') else ''} ({int((a < b).sum())}/5)")
     if p in CP:   # Fed-BCD started from the FedFB model of this row (src/report/compose5.py): its gap, and seeds where it is below FedFB's
