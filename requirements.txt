@@ -1,0 +1,12 @@
+# Tested with Python 3.12, CUDA 12.1 (versions in comments are the ones used for the paper).
+torch>=2.5,<2.6            # 2.5.1+cu121
+transformers>=4.57,<5      # 4.57.6 (RoBERTa, MPNet, CLIP)
+datasets>=3                # 5.0.1 (Bias in Bios, CelebA from the Hugging Face hub)
+numpy>=2                   # 2.5.4
+scipy>=1.13                # 1.18.1
+pandas>=2                  # 3.1.1
+scikit-learn>=1.5          # 1.9.1
+matplotlib>=3.8            # 3.11.2
+folktables==0.0.12         # ACS PUMS (ACSIncome, ACSPubCov)
+fairlearn>=0.10            # 0.15.0 (Agarwal et al. reductions baseline)
+# Optional: openfhe-python 1.5.1 for src/fhe (built from source, see README)
