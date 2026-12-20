@@ -316,6 +316,7 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", default="bios", choices=["bios", "celeba"], help="celeba = CelebA-LoRA (CLIP ViT-B/32, clients of the frozen setting)")
+    ap.add_argument("--target", default="Attractive", help="celeba only: CelebA attribute to predict (s = female)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--alpha", type=float, default=0.3)
     ap.add_argument("--clients", type=int, default=10)
@@ -340,7 +341,7 @@ def main():
     log = out / "log.jsonl"
     done = {json.loads(l)["method"] for l in open(log)} if log.exists() else set()
     t0 = time.time()
-    data, clients = make_clients(a.seed, a.alpha, a.clients) if a.task == "bios" else make_clients_celeba(a.seed)
+    data, clients = make_clients(a.seed, a.alpha, a.clients) if a.task == "bios" else make_clients_celeba(a.seed, target=a.target)
     tr, test = data["train"], data["test"]
     union_fd = np.sort(np.concatenate([c["fd"] for c in clients])); union_sel = np.sort(np.concatenate([c["sel"] for c in clients]))
     miss = sum(int(((tr["s"][c["fd"]] == 0) & (tr["y"][c["fd"]] == 1)).sum()) < 5 for c in clients)

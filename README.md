@@ -123,6 +123,7 @@ The launchers record the exact configurations. The main pipeline is:
 2. **Federated RoBERTa-LoRA.** `scripts/fedbcd/run_fed_lora.sh`, then `run_fed_lora_w3.sh`.
    CelebA-LoRA (CLIP ViT-B/32 with LoRA, same clients as CelebA): `run_lora_celeba.sh`, then
    `run_lora_celeba_e01.sh` (switching rule at ε = .01 and penalty weight 30).
+   CelebA-LoRA in Table 3 (target Brown_Hair, `--target`): `run_lora_celeba_brown.sh`, whose header states the target rule.
 3. **Capacity at the FedAvg models.**
    - `python -m src.capacity.cap_corr` gives the predicted vs achieved capacity, and
      `scripts/fedbcd/run_conv.sh` starts from a converged model.
