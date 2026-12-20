@@ -92,6 +92,7 @@ Supplement:
 | Undercut check (price with a 10× budget) | `python -m src.report.undercut_table` |
 | Centralized validation per seed | `python -m src.report.cap_central_table` |
 | Free slack measured directly | `python -m src.report.free_slack_table` |
+| Certified checkpoints at or below the trained loss | `python -m src.report.below_lstar` |
 | Fed-BCD from a converged FedAvg model | `python -m src.report.conv_table` |
 | Removable vs removed fraction at the FedAvg models | `python -m src.report.capcor_tex` |
 | Per-client debiasing | `python -m src.report.lft_table` |
