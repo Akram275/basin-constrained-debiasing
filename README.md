@@ -64,6 +64,7 @@ Data goes to `data/` and is not part of the repository.
 | Adult | UCI Adult | put `adult.data` and `adult.test` in `data/adult/` |
 | CelebA (CLIP ViT-B/32 features) | HF `flwrlabs/celeba` | `python -m src.features.celeba_feats` → `data/celeba_clip.pt` |
 | Bias in Bios, frozen features (MPNet) | HF `LabHC/bias_in_bios` | `python -m src.features.bios_feats` → `data/bios_mpnet.pt` |
+| CelebA images for CelebA-LoRA (224×224 uint8, 30 GB) | HF `flwrlabs/celeba` | `python -m src.features.celeba_pixels` → `data/celeba_px224.u8` (after `celeba_feats`, same row order) |
 | Bias in Bios, RoBERTa-LoRA | HF `LabHC/bias_in_bios` | tokenized and cached automatically by `src/fedlora/data.py` |
 
 ## Reproducing the paper
@@ -103,6 +104,7 @@ Supplement:
 | Unrestricted selection | `python -m src.report.w3_table && python -m src.report.w3_tex` |
 | Fairness–accuracy trade-off figure | `python -m src.report.fed_report` |
 | Self- vs oracle-report reweighting (FADE, Bios-LoRA) | `python -m src.report.selfrep_table` |
+| CelebA-LoRA, fine-tuned vision encoder (supplement) | `python -m src.report.lora_celeba_table` |
 
 `main_table` writes `results/fed_acs/main_table.json`, and several supplement tables read it, so run it
 first.
@@ -119,6 +121,8 @@ The launchers record the exact configurations. The main pipeline is:
      matched selection budget.
    - `run_seeds34.sh` and `run_long34.sh` add seeds 3 and 4.
 2. **Federated RoBERTa-LoRA.** `scripts/fedbcd/run_fed_lora.sh`, then `run_fed_lora_w3.sh`.
+   CelebA-LoRA (CLIP ViT-B/32 with LoRA, same clients as CelebA): `run_lora_celeba.sh`, then
+   `run_lora_celeba_e01.sh` (switching rule at ε = .01 and penalty weight 30).
 3. **Capacity at the FedAvg models.**
    - `python -m src.capacity.cap_corr` gives the predicted vs achieved capacity, and
      `scripts/fedbcd/run_conv.sh` starts from a converged model.

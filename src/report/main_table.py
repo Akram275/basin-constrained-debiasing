@@ -86,7 +86,7 @@ def pick(base, cands):
 
 def setting(p, seeds=(0, 1, 2)):
     """Selected test metrics of every family for one setting, per seed."""
-    lora = p == "lora_bios"; rows = collections.defaultdict(list)
+    lora = p.startswith("lora_"); rows = collections.defaultdict(list)
     for s in seeds:
         try: R = with_w3(load_seed(p, s), p, s)
         except (FileNotFoundError, IndexError): print(f"  {p} seed {s}: incomplete logs, skipped"); continue

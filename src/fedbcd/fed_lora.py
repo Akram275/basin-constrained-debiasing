@@ -1,4 +1,6 @@
 """Federated RoBERTa-LoRA: Phase 1 FedIT (factor averaging), then Fed-BCD on the global adapter, vs. fair-FL baselines.
+--task celeba: CelebA-LoRA instead (CLIP ViT-B/32 + LoRA on q/v, Attractive, s = female), on the 100 clients and the
+train / fairness / selection / test splits of the frozen-CLIP CelebA setting (make_clients_celeba).
 
 Task: Bias in Bios nurse (Y=1) vs surgeon, S = gender (1 = female); HF train split partitioned over K clients with a Dirichlet(alpha)
 per (s, y) cell (as in the self-report ablation); per client 80/10/10 train / fairness / selection, stratified by cell; test = HF test.
@@ -36,8 +38,8 @@ import torch.nn.functional as F
 from ..fedlora.aggregate import factor_avg
 from ..fedlora.data import ROOT, dirichlet_cell_partition, load_task
 from ..fedlora.fairness import metrics as fmetrics
-from ..fedlora.fl import batches, fade_weights, predict
-from ..fedlora.model import Classifier
+from ..fedlora.fl import batches, fade_weights
+from ..fedlora.model import Classifier, VitClassifier
 
 DEV = "cuda"
 
@@ -48,6 +50,51 @@ def slim(m):
 
 
 # ---------------------------------------------------------------- data
+def fetch(data, bi):
+    """Model inputs of rows bi of a data dict, on the GPU: (token ids, attention mask) trimmed to the longest sequence
+    for text, (uint8 pixels, None) for images. Image dicts hold a shared memmap "px" and optional "rows" (global row ids)."""
+    if "px" in data:
+        rows = bi if data.get("rows") is None else data["rows"][bi]
+        return torch.from_numpy(np.asarray(data["px"][rows])).to(DEV, non_blocking=True), None
+    x = data["input_ids"][bi].to(DEV); m = data["attention_mask"][bi].to(DEV).long(); L = int(m.sum(1).max())
+    return x[:, :L], m[:, :L]
+
+
+@torch.no_grad()
+def predict(model, data, idx=None, bs=256, device=DEV):
+    """P(y=1) for rows idx (all rows if None), as src.fl.predict but through fetch (text or images)."""
+    model.eval()
+    n = len(data["y"]) if idx is None else len(idx)
+    probs = []
+    for b in batches(n, bs):
+        x, m = fetch(data, b if idx is None else idx[b])
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            logits = model(x, m)
+        probs.append(torch.softmax(logits.float(), -1)[:, 1].cpu())
+    return torch.cat(probs).numpy()
+
+
+def make_clients_celeba(seed, K=100, alpha=0.5, target="Attractive"):
+    """CelebA-LoRA: the clients and splits of the frozen-CLIP CelebA setting (src.fed_acs.load_celeba + _split, same seed),
+    on CLIP-preprocessed images (src/features/celeba_pixels.py). 60/10/10/20 train / fairness / selection / test per client."""
+    from .fed_acs import load_celeba
+    states, _, _, y, s, cid = load_celeba(seed, K=K, alpha=alpha, target=target)
+    part = np.empty(len(y), dtype=np.int8)        # as fed_acs._split: 0 tr, 1 fd, 2 sel, 3 te
+    for c in range(len(states)):
+        rng = np.random.default_rng(1000 + 97 * seed + c)
+        for a_ in (0, 1):
+            for b_ in (0, 1):
+                idx = rng.permutation(np.flatnonzero((cid == c) & (s == a_) & (y == b_)))
+                n = len(idx); k = np.cumsum([0, int(round(.6 * n)), int(round(.1 * n)), int(round(.1 * n))])
+                part[idx[k[0]:k[1]]] = 0; part[idx[k[1]:k[2]]] = 1; part[idx[k[2]:k[3]]] = 2; part[idx[k[3]:]] = 3
+    px = np.memmap(ROOT / "data" / "celeba_px224.u8", dtype=np.uint8, mode="r", shape=(len(y), 3, 224, 224))
+    te = np.flatnonzero(part == 3)
+    d = {"train": {"px": px, "rows": None, "y": torch.tensor(y), "s": torch.tensor(s)},
+         "test": {"px": px, "rows": te, "y": torch.tensor(y[te]), "s": torch.tensor(s[te])}}
+    clients = [{nm: np.flatnonzero((cid == c) & (part == k_)) for k_, nm in enumerate(("tr", "fd", "sel"))} for c in range(len(states))]
+    return d, clients
+
+
 def make_clients(seed, alpha, K):
     """Dirichlet partition of Bios nurse/surgeon into K clients, each with train and fairness parts."""
     d = load_task("nurse_surgeon")
@@ -77,6 +124,7 @@ def ev(model, data, idx=None):
 
 def local_eod(model, data, idx, soft=True):
     """Soft (or hard) EOD of the model on a client's split, None if undefined."""
+    if idx is not None and len(idx) == 0: return None   # client without a fairness split (possible on CelebA-LoRA, 100 clients)
     m, _ = ev(model, data, idx)
     v = m["EOD_soft" if soft else "EOD"]
     return None if (v is None or (isinstance(v, float) and math.isnan(v))) else v
@@ -99,23 +147,23 @@ def local_train(model, data, c, a, rng, sw=None, lam=0.0):
     model.set_trainable(True); model.train()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
-    idx = c["tr"]; ids, am, y = data["input_ids"], data["attention_mask"], data["y"]
+    idx = c["tr"]; y = data["y"]
     fy, fs = data["y"][c["fd"]].numpy(), data["s"][c["fd"]].numpy()
     f11, f01 = c["fd"][(fs == 1) & (fy == 1)], c["fd"][(fs == 0) & (fy == 1)]
     pen = lam > 0 and len(f11) > 0 and len(f01) > 0
     for _ in range(a.local_epochs):
         for b in batches(len(idx), a.bs, rng):
             bi = idx[b]
-            x = ids[bi].to(DEV); m = am[bi].to(DEV).long(); L = int(m.sum(1).max())
+            x, m = fetch(data, bi)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(x[:, :L], m[:, :L])
+                logits = model(x, m)
             ce = F.cross_entropy(logits.float(), y[bi].to(DEV), reduction="none")
             loss = (sw[b].to(DEV) * ce).mean() if sw is not None else ce.mean()
             if pen:   # local soft EOD on a minibatch of the client's own fairness split
                 g1 = rng.choice(f11, min(16, len(f11)), replace=False); g0 = rng.choice(f01, min(16, len(f01)), replace=False)
-                gi = np.concatenate([g1, g0]); xg = ids[gi].to(DEV); mg = am[gi].to(DEV).long(); Lg = int(mg.sum(1).max())
+                gi = np.concatenate([g1, g0]); xg, mg = fetch(data, gi)
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    pg = torch.softmax(model(xg[:, :Lg], mg[:, :Lg]).float(), -1)[:, 1]
+                    pg = torch.softmax(model(xg, mg).float(), -1)[:, 1]
                 loss = loss + lam * (pg[:len(g1)].mean() - pg[len(g1):].mean()) ** 2
             opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
 
@@ -180,7 +228,7 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
     """Fed-BCD on Bios-LoRA: debias the trained adapters inside the certified basin (switching or penalty rule)."""
     model.load_adapter_state(gstate); model.set_trainable(True); model.eval()
     params = [p for p in model.parameters() if p.requires_grad]
-    ids, am, Y, S = data["input_ids"], data["attention_mask"], data["y"], data["s"]
+    Y, S = data["y"], data["s"]
     rng = np.random.default_rng(77 + a.seed)
     guards = [np.sort(rng.choice(c["tr"], min(a.n_guard, len(c["tr"])), replace=False)) for c in clients]
     N11 = sum(int(((S[c["fd"]] == 1) & (Y[c["fd"]] == 1)).sum()) for c in clients)
@@ -217,9 +265,9 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
             else:
                 idx = guards[k]; coef = None
             for b in batches(len(idx), a.bs2):
-                bi = idx[b]; x = ids[bi].to(DEV); m = am[bi].to(DEV).long(); L = int(m.sum(1).max())
+                bi = idx[b]; x, m = fetch(data, bi)
                 with torch.set_grad_enabled(need_grad), torch.autocast("cuda", dtype=torch.bfloat16):
-                    logits = model(x[:, :L], m[:, :L]).float()
+                    logits = model(x, m).float()
                 if kind in ("U", "Uloc"):
                     v = (torch.softmax(logits, -1)[:, 1] * coef[b].to(DEV)).sum()
                 elif kind == "D":
@@ -267,6 +315,7 @@ def fedbcd(model, data, clients, gstate, eps, a, union_sel, test, log, variant, 
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--task", default="bios", choices=["bios", "celeba"], help="celeba = CelebA-LoRA (CLIP ViT-B/32, clients of the frozen setting)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--alpha", type=float, default=0.3)
     ap.add_argument("--clients", type=int, default=10)
@@ -285,18 +334,18 @@ def main():
     ap.add_argument("--save-theta-at", type=int, default=0, help="review 7: baselines save the adapter at this round -> adapter_start.pt")
     ap.add_argument("--ckpt-every", type=int, default=0, help="baselines: also log sel/test metrics every k rounds (review 2, W4)")
     a = ap.parse_args()
-    a.tag = a.tag or f"lora_bios_s{a.seed}"
+    a.tag = a.tag or f"lora_{a.task}_s{a.seed}"
     out = ROOT / "results" / "fed_acs" / a.tag; out.mkdir(parents=True, exist_ok=True)
     (out / "args.json").write_text(json.dumps(vars(a), indent=1))
     log = out / "log.jsonl"
     done = {json.loads(l)["method"] for l in open(log)} if log.exists() else set()
     t0 = time.time()
-    data, clients = make_clients(a.seed, a.alpha, a.clients)
+    data, clients = make_clients(a.seed, a.alpha, a.clients) if a.task == "bios" else make_clients_celeba(a.seed)
     tr, test = data["train"], data["test"]
     union_fd = np.sort(np.concatenate([c["fd"] for c in clients])); union_sel = np.sort(np.concatenate([c["sel"] for c in clients]))
     miss = sum(int(((tr["s"][c["fd"]] == 0) & (tr["y"][c["fd"]] == 1)).sum()) < 5 for c in clients)
-    print(f"[{a.tag}] {len(clients)} clients, train {sum(len(c['tr']) for c in clients)}; clients with <5 male nurses in fd: {miss}", flush=True)
-    model = Classifier(r=8, alpha=16.0).to(DEV)
+    print(f"[{a.tag}] {len(clients)} clients, train {sum(len(c['tr']) for c in clients)}; clients with <5 s=0 positives in fd: {miss}", flush=True)
+    model = (Classifier(r=8, alpha=16.0) if a.task == "bios" else VitClassifier(r=8, alpha=16.0)).to(DEV)
 
     def write(method, extra=None):
         msel, _ = ev(model, tr, union_sel); mte, _ = ev(model, test)

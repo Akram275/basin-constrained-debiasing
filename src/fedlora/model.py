@@ -66,3 +66,29 @@ class Classifier(nn.Module):
             m.B.requires_grad_(True)
         for p in self.head.parameters():
             p.requires_grad_(True)
+
+
+class VitClassifier(Classifier):
+    """CLIP ViT-B/32 vision tower + LoRA (q_proj, v_proj) + linear head on the pooled CLS token (CelebA-LoRA).
+
+    Same adapter-state interface as Classifier. Input: uint8 pixels (B, 3, 224, 224) already resized and center-cropped
+    (src/features/celeba_pixels.py); rescaling and CLIP normalisation happen here. The second argument of forward is ignored, so
+    the training code can call model(x, m) for both modalities."""
+    MEAN, STD = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
+
+    def __init__(self, model_name="openai/clip-vit-base-patch32", r=8, alpha=16.0, targets=("q_proj", "v_proj"), n_cls=2):
+        nn.Module.__init__(self)
+        from transformers import CLIPVisionModel
+        self.backbone = CLIPVisionModel.from_pretrained(model_name, use_safetensors=True)
+        for p in self.backbone.parameters():
+            p.requires_grad_(False)
+        self.loras = inject_lora(self.backbone, targets, r, alpha)
+        self.head = nn.Linear(self.backbone.config.hidden_size, n_cls)
+        self.drop = nn.Dropout(0.1)
+        self.register_buffer("mean", torch.tensor(self.MEAN).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(self.STD).view(1, 3, 1, 1), persistent=False)
+
+    def forward(self, px, _mask=None):
+        x = (px.float() / 255.0 - self.mean) / self.std
+        h = self.backbone(pixel_values=x).pooler_output
+        return self.head(self.drop(h))
