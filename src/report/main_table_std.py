@@ -6,7 +6,7 @@ from .main_table import FAMS
 
 d = json.load(open("results/fed_acs/main_table.json"))
 SETS = [("income", "ACSIncome"), ("pubcov", "ACSPubCov"), ("adult_a0.5", "Adult"), ("celeba_attr", "CelebA"), ("bios_surgeon", "Bios"),
-        ("lora_bios", "Bios-LoRA")]
+        ("lora_bios", "Bios-LoRA"), ("lora_celeba_brown", "CelebA-LoRA")]
 ORDER = ["fedavg", "pen", "loc", "cmp", "sw", "fedfair", "fedfb", "fedfb340", "locreg", "locreg340", "ftloc", "fairfed", "fairfedrw", "fade",
          "fadeorc", "fedhardt"]
 f3 = lambda x: f"{x:.3f}".lstrip("0")

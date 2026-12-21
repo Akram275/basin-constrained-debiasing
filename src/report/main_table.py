@@ -13,7 +13,7 @@ FedAvg on the selection split, smallest selection |EOD|):
                                         checkpoints and certificate as the penalty rule (scripts/run_ft.sh); ranked as its own method
   FADE, FADE oracle, post-processing    final models of their grids (fewer candidates, not deployable or ~FedAvg)
 Marks our cell with a star when Fed-BCD has a smaller test gap than every deployable baseline on every seed.
-Writes out/tab_fed.tex, out/tab_fed_dir5.tex (Adult Dir(5), supplement) and results/fed_acs/main_table.json.
+Writes out/tab_fed.tex, out/tab_fed_bios.tex (frozen Bios, supplement), out/tab_fed_dir5.tex (Adult Dir(5), supplement) and results/fed_acs/main_table.json.
 Usage: python -m src.report.main_table
 """
 import collections
@@ -23,8 +23,15 @@ import numpy as np
 
 from .fed_report import RES, ROOT, load_seed, with_w3
 
+# The six settings of the federated comparison before CelebA-LoRA (used by pairs5, ft_table, lft_table, single_run, compose5).
 SETS = [("income", "ACSIncome"), ("pubcov", "ACSPubCov"), ("adult_a0.5", "Adult"), ("celeba_attr", "CelebA"), ("bios_surgeon", "Bios"),
         ("lora_bios", "Bios-LoRA")]
+# Table 3 of the paper: frozen Bios moved to the supplement (tab_fed_bios.tex) to make room for CelebA-LoRA (Brown_Hair, CLIP ViT-B/32 +
+# LoRA, 100 clients, scripts/fedbcd/run_lora_celeba_brown.sh). The paper's average ranks count all seven settings (RANKED).
+TABLE3 = [("income", "ACSIncome"), ("pubcov", "ACSPubCov"), ("adult_a0.5", "Adult"), ("celeba_attr", "CelebA"), ("lora_bios", "Bios-LoRA"),
+          ("lora_celeba_brown", "CelebA-LoRA")]
+SUPP = [("bios_surgeon", "Bios")]
+RANKED = SETS + [("lora_celeba_brown", "CelebA-LoRA")]
 P2, BL = ({80, 150, 230, 300}, {80, 150}), ({10, 20, 30, 40}, {10, 20})
 PEN = lambda m, r: r.get("L_cert", r["L"]) <= 1.3 * r["L_star"]
 SW = lambda m, r: r.get("L_cert", r["L"]) <= (1 + float(m.split(":")[1])) * r["L_star"]
@@ -52,7 +59,8 @@ ABL, NODEP, OURS = ("loc", "cmp"), ("fadeorc", "fedhardt"), ("pen", "sw")
 HIDE = ("lft", "ftglob")   # lft: one model per client, supplement (src/report/lft_table.py). ftglob: our estimator with local steps, supplement (src/report/ft_table.py)
 BASE = [k for k in FAMS if k not in OURS + ABL + NODEP + HIDE]
 MISSING = {"income": "12/50", "pubcov": "11/50", "adult_a0.5": "3--5/10", "adult_a5": "0/10", "celeba_attr": "17--24/100",
-           "bios_surgeon": "33--38/50", "lora_bios": "4--7/10"}
+           "bios_surgeon": "33--38/50", "lora_bios": "4--7/10",
+           "lora_celeba_brown": "39--51/100"}
 
 
 def logs(p, s, sufs):
@@ -157,7 +165,8 @@ def write(sets, path):
 
 
 if __name__ == "__main__":
-    res = write(SETS, ROOT / "out" / "tab_fed.tex")
+    res = write(TABLE3, ROOT / "out" / "tab_fed.tex")
+    res.update(write(SUPP, ROOT / "out" / "tab_fed_bios.tex"))
     res.update(write([("adult_a5", "Adult, Dir(5)")], ROOT / "out" / "tab_fed_dir5.tex"))
     json.dump({p: dict(v) for p, v in res.items()}, open(RES / "main_table.json", "w"), indent=1)
     for p, rows in res.items():

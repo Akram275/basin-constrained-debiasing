@@ -102,6 +102,7 @@ Supplement:
 | Five seeds | `python -m src.report.pairs5` |
 | Standard deviations of Table 3 | `python -m src.report.main_table_std` |
 | One run instead of the grid | `python -m src.report.single_run` |
+| Frozen Bios (moved from Table 3) | `python -m src.report.main_table` (writes `out/tab_fed_bios.tex`) |
 | Adult, Dirichlet(5) | `python -m src.report.main_table` (writes `out/tab_fed_dir5.tex`) |
 | Unrestricted selection | `python -m src.report.w3_table && python -m src.report.w3_tex` |
 | Fairness–accuracy trade-off figure | `python -m src.report.fed_report` |
