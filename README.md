@@ -106,6 +106,7 @@ Supplement:
 | Fairness–accuracy trade-off figure | `python -m src.report.fed_report` |
 | Self- vs oracle-report reweighting (FADE, Bios-LoRA) | `python -m src.report.selfrep_table` |
 | CelebA-LoRA, fine-tuned vision encoder (supplement) | `python -m src.report.lora_celeba_table` |
+| Accuracy cost of exact equal opportunity on CelebA targets | `python -m src.report.eo_cost` |
 
 `main_table` writes `results/fed_acs/main_table.json`, and several supplement tables read it, so run it
 first.
