@@ -127,7 +127,8 @@ The launchers record the exact configurations. The main pipeline is:
    CelebA-LoRA in Table 3 (target Brown_Hair, `--target`): `run_lora_celeba_brown.sh`, whose header states the target rule.
 3. **Capacity at the FedAvg models.**
    - `python -m src.capacity.cap_corr` gives the predicted vs achieved capacity, and
-     `scripts/fedbcd/run_conv.sh` starts from a converged model.
+     `scripts/fedbcd/run_conv.sh` (seed 0) and `run_conv_s12.sh` (seeds 1-2) start from a converged model,
+     analysed by `python -m src.capacity.conv_start`.
    - `scripts/capacity/run_cap_central.sh` checks near-stationary centralized models.
    - `run_cap_multi.sh` computes the joint price, `run_free_slack.sh` the free slack, and
      `run_undercut.sh` runs the long probes.
