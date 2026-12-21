@@ -79,6 +79,7 @@ Run from the repository root. Each command writes to `out/` and/or prints the nu
 | Table 1 (Fed-BCD over threshold BFV) | `python -m src.fhe.fhe_table` |
 | Table 2 (capacity at centralized models) | `python -m src.report.cap_central_table` |
 | Figure 2 (Bios-LoRA capacity, flatness) | `python scripts/figures/fig_capacity.py` |
+| SAM vs ERM basins, removed fraction (Sec. 6) | `python -m src.report.sam_probe` |
 | Figure 3 (achieved vs predicted capacity) | `python scripts/figures/fig_basin_pred.py` |
 | Table 3 (federated results, matched budget) | `python -m src.report.main_table` |
 | Table 4 (equalized odds, joint price) | `python -m src.report.cap_multi_table` |
